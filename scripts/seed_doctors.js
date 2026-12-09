@@ -1,16 +1,15 @@
 
 const { createClient } = require('@supabase/supabase-js');
+const path = require('path');
+require('dotenv').config({ path: path.resolve(process.cwd(), '.env.local') });
 
-// Hardcoded creds (Service Role needed for creating users, or we simulate by just inserting to Public tables if RLS allows, but proper way is Admin Auth)
-// Since we don't have Service Role readily available in env vars usually (it's hidden), we will try to use the ANON key but we might hit RLS issues if we try to create users.
-// HOWEVER, we can just insert into 'profiles' and 'doctors' if we generate random UUIDs ourselves, IF RLS allows insert for anon/authenticated.
-// Use the credentials we found earlier.
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY;
 
-const supabaseUrl = "https://jqtfqseimrqusumznnpv.supabase.co";
-const supabaseKey = "sb_publishable__KtyJoTKmxFgOtS0wQI9bw_rN17qGlM"; // This is likely ANON key. 
-
-// NOTE: Creating users in auth.users requires Service Role. With Anon key we can only signUp.
-// We will use signUp in a loop.
+if (!supabaseUrl || !supabaseKey) {
+    console.error('Missing NEXT_PUBLIC_SUPABASE_URL or Supabase key in .env.local');
+    process.exit(1);
+}
 
 const supabase = createClient(supabaseUrl, supabaseKey);
 
@@ -44,9 +43,15 @@ const NAMES = [
 async function seedDoctors() {
     console.log("--- Seeding Doctors ---");
 
+    const defaultPassword = process.env.SEED_DOCTOR_PASSWORD;
+    if (!defaultPassword) {
+        console.error('Set SEED_DOCTOR_PASSWORD in .env.local or your shell before seeding test doctors.');
+        process.exit(1);
+    }
+
     for (const person of NAMES) {
         const email = `${person.first.toLowerCase()}.${person.last.toLowerCase()}.${Math.floor(Math.random() * 1000)}@arovia.test`;
-        const password = "password123";
+        const password = defaultPassword;
         const fullName = `Dr. ${person.first} ${person.last}`;
         const specialization = SPECIALIZATIONS[Math.floor(Math.random() * SPECIALIZATIONS.length)];
 

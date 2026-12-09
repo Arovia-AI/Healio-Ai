@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { motion } from "framer-motion";
@@ -369,6 +369,23 @@ function CookieConsentBanner() {
   const [showManage, setShowManage] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3000);
+  }, []);
+
+  const acceptAll = () => {
+    window.localStorage.setItem("arovia_cookie_consent", "accepted");
+    setIsVisible(false);
+    showToast("All preferences saved");
+  };
+
+  const rejectNonEssential = useCallback(() => {
+    window.localStorage.setItem("arovia_cookie_consent", "essential_only");
+    setIsVisible(false);
+    showToast("Preferences saved: Essential cookies only");
+  }, [showToast]);
+
   useEffect(() => {
     const consent = window.localStorage.getItem("arovia_cookie_consent");
     if (!consent) {
@@ -385,24 +402,7 @@ function CookieConsentBanner() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isVisible]);
-
-  const acceptAll = () => {
-    window.localStorage.setItem("arovia_cookie_consent", "accepted");
-    setIsVisible(false);
-    showToast("All preferences saved");
-  };
-
-  const rejectNonEssential = () => {
-    window.localStorage.setItem("arovia_cookie_consent", "essential_only");
-    setIsVisible(false);
-    showToast("Preferences saved: Essential cookies only");
-  };
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
-  };
+  }, [isVisible, rejectNonEssential]);
 
   if (toastMessage) {
     return (
@@ -650,7 +650,7 @@ export default function LandingPage() {
               Every health moment, organised in one place.
             </h2>
             <p className="mt-4 text-base leading-7 text-[#555555]">
-              Arovia logs every triage, prescription, lab result, and Ayurvedic wellness routine into a single living timeline — so your family's health story is always clear, connected, and never lost.
+              Arovia logs every triage, prescription, lab result, and Ayurvedic wellness routine into a single living timeline — so your family&apos;s health story is always clear, connected, and never lost.
             </p>
             <div className="mt-6 grid gap-3 sm:grid-cols-2">
               <div className="rounded-[8px] border border-[#C8E7DA] bg-[#E1F5EE] p-4">

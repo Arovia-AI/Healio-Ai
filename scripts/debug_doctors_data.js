@@ -1,12 +1,13 @@
 
 const { createClient } = require('@supabase/supabase-js');
+const path = require('path');
+require('dotenv').config({ path: path.resolve(process.cwd(), '.env.local') });
 
-// Hardcoded from .env.local view (Step 236)
-const supabaseUrl = "https://jqtfqseimrqusumznnpv.supabase.co";
-const supabaseKey = "sb_publishable__KtyJoTKmxFgOtS0wQI9bw_rN17qGlM";
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY;
 
 if (!supabaseUrl || !supabaseKey) {
-    console.error('Missing Supabase credentials.');
+    console.error('Missing Supabase credentials in .env.local.');
     process.exit(1);
 }
 

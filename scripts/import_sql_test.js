@@ -1,7 +1,15 @@
 const { Client } = require('pg');
+const path = require('path');
+require('dotenv').config({ path: path.resolve(process.cwd(), '.env.local') });
 
 async function testConnection() {
-    const url = "postgresql://postgres:Jatin#123OP@db.jqtfqseimrqusumznnpv.supabase.co:5432/postgres";
+    const projectRef = process.env.SUPABASE_PROJECT_REF || (process.env.NEXT_PUBLIC_SUPABASE_URL ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname.split('.')[0] : '');
+    const dbPassword = process.env.SUPABASE_DB_PASSWORD;
+    if (!projectRef || !dbPassword) {
+        console.error('❌ Missing SUPABASE_PROJECT_REF/NEXT_PUBLIC_SUPABASE_URL or SUPABASE_DB_PASSWORD in .env.local');
+        process.exit(1);
+    }
+    const url = process.env.SUPABASE_DB_CONNECTION_STRING || `postgresql://postgres:${encodeURIComponent(dbPassword)}@db.${projectRef}.supabase.co:5432/postgres`;
 
     // Try raw string first
     let client = new Client({ connectionString: url });
@@ -20,8 +28,8 @@ async function testConnection() {
         console.log("Trying parsed connection...");
         const client2 = new Client({
             user: "postgres",
-            password: "Jatin#123OP",
-            host: "db.jqtfqseimrqusumznnpv.supabase.co",
+            password: dbPassword,
+            host: `db.${projectRef}.supabase.co`,
             port: 5432,
             database: "postgres",
             ssl: { rejectUnauthorized: false }

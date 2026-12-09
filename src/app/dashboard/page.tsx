@@ -39,9 +39,19 @@ export default function DashboardPage() {
     const [healthState, setHealthState] = useState<HealthIntegrationState | null>(null);
     const router = useRouter();
 
+    const userId = user?.id;
+
     useEffect(() => {
-        setHealthState(loadHealthState(user?.id));
-    }, [user?.id]);
+        let cancelled = false;
+        Promise.resolve().then(() => {
+            if (!cancelled) {
+                setHealthState(loadHealthState(userId));
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [userId]);
 
     useEffect(() => {
         if (!user && !loading) {

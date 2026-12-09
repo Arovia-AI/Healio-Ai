@@ -10,9 +10,14 @@ dotenv.config({ path: '.env.local' });
 
 import { createClient } from '@supabase/supabase-js';
 
-const ADMIN_EMAIL    = 'admin@arovia.ai';
-const ADMIN_PASSWORD = 'AroviaAdmin@2024';
-const ADMIN_NAME     = 'Arovia Admin';
+const ADMIN_EMAIL    = process.env.SEED_ADMIN_EMAIL || 'admin@arovia.local';
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD || '';
+const ADMIN_NAME     = process.env.SEED_ADMIN_NAME || 'Arovia Admin';
+
+if (!ADMIN_PASSWORD) {
+    console.error('❌ Set SEED_ADMIN_PASSWORD in .env.local or your shell before running this seed script.');
+    process.exit(1);
+}
 
 const supabase = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,

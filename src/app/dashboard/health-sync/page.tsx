@@ -262,7 +262,7 @@ export default function HealthSyncPage() {
         try {
             const text = await file.text();
             let parsedMetrics = {};
-            let parsedPoints: any[] = [];
+            let parsedPoints: ReturnType<typeof parseAppleHealthXML>['points'] = [];
             let sourceDetected: HealthSource = "manual_upload";
 
             if (file.name.endsWith(".xml") || text.includes("<HealthData") || text.includes("HKQuantityType")) {
@@ -406,9 +406,10 @@ export default function HealthSyncPage() {
                     description: "Streaming live heart rate telemetry via Web Bluetooth.",
                 });
             }
-        } catch (e: any) {
-            if (e?.name !== "NotFoundError") {
-                toast.error(e?.message || "Bluetooth pairing failed");
+        } catch (e: unknown) {
+            const err = e as { name?: string; message?: string };
+            if (err?.name !== "NotFoundError") {
+                toast.error(err?.message || "Bluetooth pairing failed");
             }
         } finally {
             setIsBleConnecting(false);

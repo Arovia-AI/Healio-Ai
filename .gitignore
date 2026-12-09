@@ -59,7 +59,10 @@ build/
 # Environment files
 .env
 .env.*
+backend/.env
+backend/.env.*
 !.env.example
+!backend/.env.example
 
 # IDE files
 .vscode/
@@ -70,15 +73,23 @@ build/
 # OS files
 .DS_Store
 Thumbs.db
+~$*.docx
+~$*.xlsx
+~$*.pptx
 
 # Temporary files
 *.tmp
 *.temp
 .cache/
 
-# Sensitive files (auto-detected)
-.env.example
-.env.local
+# Sensitive files & local credentials (never commit!)
+.test-credentials.md
+.claude/settings.local.json
+.agents/skills/ui-ux-pro-max-skill/
+data/backups/
+*.sqlite
+*.sqlite3
+*.db
 node_modules
 tsconfig.tsbuildinfo
 
@@ -111,13 +122,14 @@ logs/
 .vercel
 
 .cursor/
-.cursorrules
 .mcp.json
 .opencode.json
-.windsurfrules
-AGENTS.md
-CLAUDE.md
-GEMINI.md
+# Shared AI & team rule files (tracked in git so all contributors & AI tools load them)
+!AGENTS.md
+!CLAUDE.md
+!GEMINI.md
+!.cursorrules
+!.windsurfrules
 build_*.txt
 lint_*.json
 lint_*.txt

@@ -10,7 +10,10 @@ export async function GET(req: NextRequest) {
 
     // Trigger daily regeneration lazily before checking balance
     try {
-        await (supabase as any).rpc("regenerate_arovia_credits", { p_user_id: userId });
+        const rpcClient = supabase as unknown as {
+            rpc: (fn: string, params: Record<string, unknown>) => Promise<unknown>;
+        };
+        await rpcClient.rpc("regenerate_arovia_credits", { p_user_id: userId });
     } catch {
         /* ignore if RPC missing */
     }

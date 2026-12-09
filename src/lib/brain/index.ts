@@ -117,9 +117,13 @@ function getSourceLabel(source: KnowledgeSource, book?: string): string {
 
 // ── Table Fetch Helpers ───────────────────────────────────────────────────────
 
+type BrainRpcClient = {
+    rpc: <T = unknown>(fn: string, params: Record<string, unknown>) => Promise<{ data: T[] | null; error: { message: string } | null }>;
+};
+
 async function fetchBoericke(embedding: number[]): Promise<BrainChunk[]> {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await (supabase.rpc as any)('match_boericke_embeddings', {
+    const supabase = getSupabaseAdmin() as unknown as BrainRpcClient;
+    const { data, error } = await supabase.rpc<{ remedy_name: string; chunk_text: string; similarity: number }>('match_boericke_embeddings', {
         query_embedding: embedding,
         match_threshold: BRAIN_CONFIG.thresholds.boericke,
         match_count:     BRAIN_CONFIG.topK.boericke,
@@ -130,7 +134,7 @@ async function fetchBoericke(embedding: number[]): Promise<BrainChunk[]> {
         return [];
     }
 
-    return (data ?? []).map((row: { remedy_name: string; chunk_text: string; similarity: number }) => ({
+    return (data ?? []).map((row) => ({
         content:     `${row.remedy_name}: ${row.chunk_text}`,
         source:      'boericke' as KnowledgeSource,
         sourceLabel: 'Boericke Materia Medica',
@@ -139,8 +143,8 @@ async function fetchBoericke(embedding: number[]): Promise<BrainChunk[]> {
 }
 
 async function fetchHomeRemedies(embedding: number[]): Promise<BrainChunk[]> {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await (supabase.rpc as any)('match_home_remedy_embeddings', {
+    const supabase = getSupabaseAdmin() as unknown as BrainRpcClient;
+    const { data, error } = await supabase.rpc<{ remedy_name: string; ailment: string; chunk_text: string; similarity: number }>('match_home_remedy_embeddings', {
         query_embedding: embedding,
         match_threshold: BRAIN_CONFIG.thresholds.homeRemedy,
         match_count:     BRAIN_CONFIG.topK.homeRemedy,
@@ -151,7 +155,7 @@ async function fetchHomeRemedies(embedding: number[]): Promise<BrainChunk[]> {
         return [];
     }
 
-    return (data ?? []).map((row: { remedy_name: string; ailment: string; chunk_text: string; similarity: number }) => ({
+    return (data ?? []).map((row) => ({
         content:     `${row.remedy_name} (${row.ailment}): ${row.chunk_text}`,
         source:      'home_remedy' as KnowledgeSource,
         sourceLabel: 'Indian Home Remedies',
@@ -160,8 +164,8 @@ async function fetchHomeRemedies(embedding: number[]): Promise<BrainChunk[]> {
 }
 
 async function fetchAyurvedic(embedding: number[]): Promise<BrainChunk[]> {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await (supabase.rpc as any)('search_ayurvedic_knowledge', {
+    const supabase = getSupabaseAdmin() as unknown as BrainRpcClient;
+    const { data, error } = await supabase.rpc<{ source: string; book: string; section: string; page: number; text: string; similarity: number }>('search_ayurvedic_knowledge', {
         query_embedding: embedding,
         match_threshold: BRAIN_CONFIG.thresholds.ayurvedic,
         match_count:     BRAIN_CONFIG.topK.ayurvedic,
@@ -172,7 +176,7 @@ async function fetchAyurvedic(embedding: number[]): Promise<BrainChunk[]> {
         return [];
     }
 
-    return (data ?? []).map((row: { source: string; book: string; section: string; page: number; text: string; similarity: number }) => {
+    return (data ?? []).map((row) => {
         const knowledgeSource = mapAyurvedicSource(row.source, row.book);
         return {
             content:     row.text,

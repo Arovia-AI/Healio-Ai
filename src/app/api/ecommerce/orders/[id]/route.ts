@@ -24,9 +24,10 @@ export async function GET(
       success: true,
       order
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to retrieve order';
     return NextResponse.json(
-      { success: false, error: err.message || 'Failed to retrieve order' },
+      { success: false, error: message },
       { status: 500 }
     );
   }
@@ -48,9 +49,10 @@ export async function POST(
       order,
       message: 'Payment confirmed and automated supplier dropship dispatched successfully.'
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Payment confirmation failed';
     return NextResponse.json(
-      { success: false, error: err.message || 'Payment confirmation failed' },
+      { success: false, error: message },
       { status: 400 }
     );
   }

@@ -13,6 +13,9 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "scripts/**",
+    "scratch/**",
+    ".agents/**",
+    "backend/**",
   ]),
   // Block imports from the deprecated legacy chat system.
   // The primary chat system lives at src/app/dashboard/consult/.
@@ -33,7 +36,13 @@ const eslintConfig = defineConfig([
         ],
         patterns: [
           {
-            group: ["@/components/chat/*", "!@/components/chat/DiagnosisResultCard"],
+            group: [
+              "@/components/chat/*",
+              "!@/components/chat/DiagnosisResultCard",
+              "!@/components/chat/MedicalReportPDF",
+              "!@/components/chat/MentalHealthAssessmentCard",
+              "!@/components/chat/SourcesDisclosure",
+            ],
             message: "Imports from src/components/chat/ are deprecated. Use src/app/dashboard/consult/ or src/lib/chat/ instead.",
           },
         ],

@@ -1,0 +1,50 @@
+# ==============================================================================
+# CODEOWNERS — Protected Paths Requiring Maintainer Approval
+#
+# When GitHub Branch Protection ("Require review from Code Owners") is enabled,
+# any PR modifying these high-risk directories automatically requests and
+# requires approval from @JatinMakhija-10 before it can merge into master.
+# ==============================================================================
+
+# Clinical Diagnosis, Bayesian MCMC, DDI & Emergency Safety Logic
+/src/lib/diagnosis/ @JatinMakhija-10
+/src/lib/safety/ @JatinMakhija-10
+/src/lib/ai/ @JatinMakhija-10
+/src/lib/rag/ @JatinMakhija-10
+/src/lib/prompts/ @JatinMakhija-10
+
+# Core AI / Clinical / Auth / Billing / Account API Routes
+/src/app/api/chat/ @JatinMakhija-10
+/src/app/api/diagnose/ @JatinMakhija-10
+/src/app/api/admin/ @JatinMakhija-10
+/src/app/api/account/ @JatinMakhija-10
+/src/app/api/billing/ @JatinMakhija-10
+/src/app/api/credits/ @JatinMakhija-10
+/src/app/api/ecommerce/ @JatinMakhija-10
+
+# Auth, RBAC & Supabase Clients
+/src/middleware.ts @JatinMakhija-10
+/src/context/AuthContext.tsx @JatinMakhija-10
+/src/lib/supabase.ts @JatinMakhija-10
+/src/lib/supabaseServer.ts @JatinMakhija-10
+/src/lib/rbac.ts @JatinMakhija-10
+/src/lib/credits/ @JatinMakhija-10
+/src/lib/subscription/ @JatinMakhija-10
+/src/lib/payments/ @JatinMakhija-10
+/src/lib/stripe/ @JatinMakhija-10
+/src/lib/phaseConfig.ts @JatinMakhija-10
+/src/lib/validation/ @JatinMakhija-10
+
+# Database Migrations & Schemas
+/supabase/ @JatinMakhija-10
+
+# Build, Dependencies, CI & Security Configs
+/.github/ @JatinMakhija-10
+/package.json @JatinMakhija-10
+/package-lock.json @JatinMakhija-10
+/next.config.ts @JatinMakhija-10
+/vercel.json @JatinMakhija-10
+/eslint.config.mjs @JatinMakhija-10
+/tsconfig.json @JatinMakhija-10
+/.gitignore @JatinMakhija-10
+/.env.example @JatinMakhija-10

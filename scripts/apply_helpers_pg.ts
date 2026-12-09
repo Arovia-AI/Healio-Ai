@@ -1,8 +1,18 @@
 import { Client } from 'pg';
 import fs from 'fs';
 import path from 'path';
+import dotenv from 'dotenv';
+
+dotenv.config({ path: path.resolve(process.cwd(), '.env.local') });
 
 async function main() {
+    const projectRef = process.env.SUPABASE_PROJECT_REF || (process.env.NEXT_PUBLIC_SUPABASE_URL ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname.split('.')[0] : '');
+    const dbPassword = process.env.SUPABASE_DB_PASSWORD || '';
+    if (!projectRef || !dbPassword) {
+        console.error('Missing SUPABASE_PROJECT_REF/NEXT_PUBLIC_SUPABASE_URL or SUPABASE_DB_PASSWORD in .env.local');
+        process.exit(1);
+    }
+
     const sqlFilePath = path.join(__dirname, 'create_reingest_helpers.sql');
     const sqlContent = fs.readFileSync(sqlFilePath, 'utf-8');
 
@@ -22,8 +32,8 @@ async function main() {
         const client = new Client({
             host: p.host,
             port: p.port,
-            user: 'postgres.jqtfqseimrqusumznnpv',
-            password: process.env.SUPABASE_DB_PASSWORD || '',
+            user: `postgres.${projectRef}`,
+            password: dbPassword,
             database: 'postgres',
             ssl: { rejectUnauthorized: false },
             connectionTimeoutMillis: 5000

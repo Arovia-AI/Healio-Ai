@@ -79,13 +79,17 @@ export function getNextDailyRegenTimestamp() {
 /**
  * Phase 1 Hold: Reserve credits for an action before starting LLM processing.
  */
+type CreditRpcClient = {
+    rpc: (fn: string, params: Record<string, unknown>) => Promise<{ data: unknown; error: { message: string } | null }>;
+};
+
 export async function reserveCredits(
     userId: string,
     action: AroviaCreditAction,
     idempotencyKey?: string | null
 ): Promise<CreditReserveResult> {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await (supabase as any).rpc("reserve_arovia_credits", {
+    const supabase = getSupabaseAdmin() as unknown as CreditRpcClient;
+    const { data, error } = await supabase.rpc("reserve_arovia_credits", {
         p_user_id: userId,
         p_action: action,
         p_idempotency_key: idempotencyKey ?? null,
@@ -110,8 +114,8 @@ export async function captureCredits(
     reservationId: string,
     tokenCount?: number | null
 ): Promise<CreditCaptureResult> {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await (supabase as any).rpc("capture_arovia_credits", {
+    const supabase = getSupabaseAdmin() as unknown as CreditRpcClient;
+    const { data, error } = await supabase.rpc("capture_arovia_credits", {
         p_reservation_id: reservationId,
         p_token_count: tokenCount ?? null,
     });
@@ -131,8 +135,8 @@ export async function releaseCredits(
     reservationId: string,
     reason: string = "request_failed"
 ): Promise<CreditReleaseResult> {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await (supabase as any).rpc("release_arovia_credits", {
+    const supabase = getSupabaseAdmin() as unknown as CreditRpcClient;
+    const { data, error } = await supabase.rpc("release_arovia_credits", {
         p_reservation_id: reservationId,
         p_reason: reason,
     });

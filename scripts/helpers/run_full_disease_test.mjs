@@ -17,7 +17,7 @@ const supabase = createClient(supabaseUrl, serviceKey, {
     auth: { autoRefreshToken: false, persistSession: false }
 });
 
-const BASE_URL = process.env.AROVIA_BASE_URL || 'https://healio-ai-two.vercel.app';
+const BASE_URL = process.env.AROVIA_BASE_URL || 'http://localhost:3000';
 
 // Conversation scenario for a patient presenting with Sinusitis / Sinus Headache
 const DISEASE_TEST_SCENARIO = [

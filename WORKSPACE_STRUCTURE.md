@@ -9,8 +9,10 @@
 
 ```
 Arovia.AI/
+├── .github/                  # GitHub Actions CI, CODEOWNERS, PR & Issue Templates
 ├── src/                      # Next.js App Router, React Components, Clinical Engine & APIs
-├── docs/                     # Documentation, Architectural Specs, UX Audits & PDF Reports
+├── docs/                     # Documentation, Architectural Specs, Handover Guide & PDF Reports
+│   ├── HANDOVER_GUIDE.md     # Maintainer Handover, Access Matrix & 10-Intern Operations Guide
 │   ├── pdf_reports/          # Generated PDF Technical Dossiers, Pitch Guides & Architecture Reports
 │   └── architecture/         # High-Level Architecture, Brand Context & UX Audit Specs
 ├── scripts/                  # Data Ingestion, Database Migrations, PDF Generators & Helpers
@@ -127,7 +129,8 @@ Contains Python, TypeScript, and JavaScript maintenance scripts:
 | `eslint.config.mjs` | ESLint rules and linting configuration. |
 | `postcss.config.mjs` | PostCSS & Tailwind CSS processing. |
 | `CLAUDE.md` / `AGENT.md` / `GEMINI.md` | Agentic AI guidelines and developer rules. |
-| `README.md` | General project overview and startup guide. |
+| `CONTRIBUTING.md` | Intern git workflow, protected paths, and pre-PR verification rules. |
+| `README.md` | General project overview, quickstart setup, and available npm scripts. |
 
 ---
 

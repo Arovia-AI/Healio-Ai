@@ -12,7 +12,11 @@ import dotenv from 'dotenv';
 dotenv.config({ path: path.resolve(process.cwd(), '.env.local') });
 
 const CHUNKS_DIR = path.resolve(process.cwd(), 'sql_chunks');
-const PROJECT_REF = 'jqtfqseimrqusumznnpv';
+const PROJECT_REF = process.env.SUPABASE_PROJECT_REF || (process.env.NEXT_PUBLIC_SUPABASE_URL ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname.split('.')[0] : '');
+if (!PROJECT_REF) {
+    console.error('❌ Missing SUPABASE_PROJECT_REF or NEXT_PUBLIC_SUPABASE_URL in .env.local');
+    process.exit(1);
+}
 const API_URL = `https://api.supabase.com/v1/projects/${PROJECT_REF}/database/query`;
 
 // Chunks that failed — just the ones from 143 onwards

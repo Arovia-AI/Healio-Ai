@@ -40,11 +40,58 @@ export interface StoreFactParams {
     confidence?: number;
 }
 
+type MemoryFactRowPayload = {
+    user_id: string;
+    fact_text: string;
+    category: MedicalFactCategory;
+    provenance: MedicalFactProvenance;
+    embedding: number[] | null;
+    immutable: boolean;
+    confidence: number;
+};
+
+type MemoryFactsQueryClient = {
+    from: (table: 'user_medical_facts') => {
+        insert: (values: MemoryFactRowPayload) => {
+            select: () => {
+                single: () => Promise<{ data: MedicalFact | null; error: unknown }>;
+            };
+        };
+        update: (values: { superseded_by: string; updated_at: string }) => {
+            eq: (col: string, val: string) => {
+                eq: (col2: string, val2: string) => Promise<{ error: unknown }>;
+            };
+        };
+        select: (cols: string) => {
+            eq: (col: string, val: string) => {
+                is: (col2: string, val2: null) => {
+                    is: (col3: string, val3: null) => {
+                        order: (col4: string, opts: { ascending: boolean }) => Promise<{ data: MedicalFact[] | null; error: unknown }>;
+                        or: (filter: string) => {
+                            order: (col4: string, opts: { ascending: boolean }) => {
+                                order: (col5: string, opts2: { ascending: boolean }) => Promise<{ data: MedicalFact[] | null; error: unknown }>;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+    rpc: (
+        fn: 'match_user_medical_facts',
+        params: { p_user_id: string; query_embedding: number[]; match_threshold: number; match_count: number }
+    ) => Promise<{ data: Array<MedicalFact & { similarity: number }> | null; error: unknown }>;
+};
+
+function getMemoryDb(): MemoryFactsQueryClient {
+    return getSupabaseAdmin() as unknown as MemoryFactsQueryClient;
+}
+
 /**
  * Stores a new medical fact in Supabase `user_medical_facts`.
  */
 export async function storeMedicalFact(params: StoreFactParams): Promise<MedicalFact | null> {
-    const supabase = getSupabaseAdmin() as any;
+    const supabase = getMemoryDb();
     const cleanText = sanitizeForPromptInjection(params.factText, 300);
 
     if (!cleanText) return null;
@@ -80,7 +127,7 @@ export async function supersedeMedicalFact(
     oldFactId: string,
     newParams: StoreFactParams
 ): Promise<MedicalFact | null> {
-    const supabase = getSupabaseAdmin() as any;
+    const supabase = getMemoryDb();
 
     // 1. Insert the new correcting fact
     const newFact = await storeMedicalFact(newParams);
@@ -107,7 +154,7 @@ export async function supersedeMedicalFact(
  * Fetches all active (non-superseded, non-deleted) facts for a user.
  */
 export async function getActiveUserMedicalFacts(userId: string): Promise<MedicalFact[]> {
-    const supabase = getSupabaseAdmin() as any;
+    const supabase = getMemoryDb();
 
     const { data, error } = await supabase
         .from('user_medical_facts')
@@ -134,7 +181,7 @@ export async function searchActiveMedicalFacts(
     threshold = 0.60,
     count = 5
 ): Promise<Array<MedicalFact & { similarity: number }>> {
-    const supabase = getSupabaseAdmin() as any;
+    const supabase = getMemoryDb();
 
     const { data, error } = await supabase.rpc('match_user_medical_facts', {
         p_user_id: userId,
@@ -158,7 +205,7 @@ export async function searchActiveMedicalFacts(
  * and do not compete for the similarity top-K budget.
  */
 export async function getExactSafetyFacts(userId: string): Promise<MedicalFact[]> {
-    const supabase = getSupabaseAdmin() as any;
+    const supabase = getMemoryDb();
 
     const { data, error } = await supabase
         .from('user_medical_facts')

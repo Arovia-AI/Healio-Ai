@@ -27,8 +27,12 @@ if (!supabaseUrl || !supabaseKey) {
 const supabase = createClient(supabaseUrl, supabaseKey);
 
 async function createTestDoctor() {
-    const email = 'doctor_test@arovia.ai';
-    const password = 'Doctor123!@#'; // Strong password
+    const email = process.env.SEED_DOCTOR_EMAIL || 'doctor_test@arovia.local';
+    const password = process.env.SEED_DOCTOR_PASSWORD || '';
+    if (!password) {
+        console.error('❌ Set SEED_DOCTOR_PASSWORD in .env.local or your shell before running this script.');
+        process.exit(1);
+    }
 
     console.log(`Creating test doctor: ${email}`);
 
