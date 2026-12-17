@@ -65,14 +65,56 @@ describe('Arovia Intent Classifier & Turn-1 Clarification Gate', () => {
     it('routes educational health questions as general_health_question without false symptom intake', () => {
         const educational = [
             'What is dizziness?',
+            'what is dizziness',
             'What causes migraines?',
             'How to prevent dengue?',
             'Is turmeric good for digestion?',
+            'How to improve sleep hygiene?',
         ];
 
         for (const input of educational) {
             const result = classifyAroviaIntent(input);
             expect(result.intent, `input="${input}"`).toBe('general_health_question');
+            expect(shouldClarifyTurnOneIntent(input, result), `input="${input}"`).toBe(false);
+        }
+    });
+
+    it('keeps health-scope queries out of out_of_scope (must-stay-health guards)', () => {
+        expect(classifyAroviaIntent('what is dizziness').intent).toBe('general_health_question');
+        expect(['lab_result_query', 'general_health_question']).toContain(
+            classifyAroviaIntent('what is hba1c').intent
+        );
+        expect(['medication_query', 'general_health_question']).toContain(
+            classifyAroviaIntent('what is paracetamol used for').intent
+        );
+        expect(classifyAroviaIntent('my bp is 120/80').intent).not.toBe('out_of_scope');
+        expect(classifyAroviaIntent('pain is 7/10 for 3-4 days').intent).not.toBe('out_of_scope');
+    });
+
+    it('routes clear off-topic math, trivia, and creative prompts to out_of_scope without Turn-1 blocking', () => {
+        const offTopicInputs = [
+            'what is 3*3',
+            'capital of France',
+            'what is the capital of France',
+            'write me a poem',
+            'calculate 25 + 17',
+            'what is 12 / 4',
+            'what is 100 - 25 - 10',
+        ];
+
+        for (const input of offTopicInputs) {
+            const result = classifyAroviaIntent(input);
+            expect(result.intent, `input="${input}"`).toBe('out_of_scope');
+            expect(shouldClarifyTurnOneIntent(input, result), `input="${input}"`).toBe(false);
+        }
+    });
+
+    it('requires a health cue before returning general_health_question while preserving health-scope fallback when unsure', () => {
+        const unsureInputs = ['xerostomia', 'blah blah random query', 'what is flibbertigibbet'];
+        for (const input of unsureInputs) {
+            const result = classifyAroviaIntent(input);
+            expect(result.intent, `input="${input}"`).not.toBe('general_health_question');
+            expect(result.intent, `input="${input}"`).not.toBe('out_of_scope');
             expect(shouldClarifyTurnOneIntent(input, result), `input="${input}"`).toBe(false);
         }
     });

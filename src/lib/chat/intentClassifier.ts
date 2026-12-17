@@ -6,6 +6,7 @@ export type AroviaIntent =
     | 'lab_result_query'
     | 'appointment_action'
     | 'general_health_question'
+    | 'ambiguous'
     | 'out_of_scope';
 
 export interface AroviaIntentResult {
@@ -48,12 +49,21 @@ const APPOINTMENT_PATTERNS = [
     /\b(book|booking|schedule|appointment|appointments|doctor near|consult (?:a )?doctor|find (?:a )?doctor|reschedule|cancel appointment|slot|availability)\b/i,
 ];
 
-const GENERAL_HEALTH_PATTERNS = [
-    /\b(what is|what are|what causes|why does|why do|how to prevent|how to manage|how to improve|how to reduce|healthy|diet|nutrition|exercise|sleep hygiene|hydration|wellness|immunity|explain|tell me about|difference between)\b/i,
+const GENERAL_HEALTH_OPENERS = [
+    /\b(what is|what are|what causes|why does|why do|how to prevent|how to manage|how to improve|how to reduce|explain|tell me about|difference between)\b/i,
+];
+
+const GENERAL_HEALTH_TOPIC_PATTERNS = [
+    /\b(health|healthy|diet|nutrition|exercise|sleep|sleep hygiene|hydration|dehydration|wellness|immunity|immune|ayurveda|ayurvedic|homeopathy|homeopathic|remedy|remedies|treatment|prevention|prevent|disease|illness|condition|disorder|syndrome|diagnosis|infection|virus|bacterial|allergy|allergies|dengue|malaria|typhoid|diabetes|diabetic|hypertension|blood pressure|bp|cholesterol|asthma|arthritis|migraine|migraines|digestion|digestive|gut|vitamin|vitamins|protein|mineral|minerals|turmeric|haldi|ginger|adrak|tulsi|ashwagandha|triphala|pregnancy|pregnant|menstrual|period|pcos|pcod|thyroid|anemia|jaundice|gerd|sciatica|gout|first aid|ors|vaccine|vaccination|doctor|physician|practitioner|clinic|hospital)\b/i,
 ];
 
 const OUT_OF_SCOPE_PATTERNS = [
-    /\b(stock|stocks|crypto|bitcoin|code|coding|python|javascript|homework|essay|movie|movies|travel|flight|hotel|loan|politics|election|weather|cricket|football|game|joke|lyrics|poem)\b/i,
+    /\b(stock|stocks|crypto|bitcoin|share price|loan|emi|code|coding|program|programming|python|javascript|typescript|java|c\+\+|html|css|sql|homework|assignment|movie|movies|travel|flight|hotel|politics|election|weather|forecast|cricket|football|ipl|world cup|olympics|game|joke|riddle|lyrics|poem|poetry|story|novel|essay)\b/i,
+    /\bwrite\s+(?:me\s+)?(?:a|an|some)?\s*(?:poem|poetry|story|essay|song|lyrics|code|script|rap|haiku|joke|riddle|cover letter)\b/i,
+    /\b(?:capital\s+of|population\s+of|currency\s+of|president\s+of|prime\s+minister\s+of|who\s+won|who\s+invented|who\s+discovered|solar\s+system)\b/i,
+    /\b(?:math|maths|mathematics|algebra|calculus|geometry|trigonometry|equation|factorial|square\s+root)\b/i,
+    /\b\d+(?:\.\d+)?\s*[*+×÷^=]\s*\d+(?:\.\d+)?\b/,
+    /^(?:what(?:'s|\s+is)|calculate|compute|solve|evaluate)\s+\d+(?:\.\d+)?(?:\s*(?:[*+\-×÷/^]|times|plus|minus|divided\s+by|multiplied\s+by)\s*\d+(?:\.\d+)?)+[?!.\s]*$/i,
 ];
 
 const EDUCATIONAL_QUESTION_RE =
@@ -96,18 +106,37 @@ export function classifyAroviaIntent(text: string): AroviaIntentResult {
     // avoiding false symptom hits on phrases like "i have a question about paracetamol".
     const symptomScore = hasCoreSymptom ? (hasSymptomContext ? 2 : 1) : 0;
 
+    const medicationScore = matches(MEDICATION_PATTERNS);
+    const labScore = matches(LAB_RESULT_PATTERNS);
+    const appointmentScore = matches(APPOINTMENT_PATTERNS);
+    const generalHealthTopicScore = matches(GENERAL_HEALTH_TOPIC_PATTERNS);
+
+    const hasHealthCue =
+        hasCoreSymptom ||
+        medicationScore > 0 ||
+        labScore > 0 ||
+        appointmentScore > 0 ||
+        generalHealthTopicScore > 0;
+
+    // Require an explicit health/clinical cue before educational openers ("what is", "explain")
+    // can score as general_health_question so off-topic trivia or math never scores high confidence.
+    const generalHealthScore =
+        generalHealthTopicScore + (hasHealthCue ? matches(GENERAL_HEALTH_OPENERS) : 0);
+
     const scores: Record<AroviaIntent, number> = {
         symptom_query: symptomScore,
-        medication_query: matches(MEDICATION_PATTERNS),
-        lab_result_query: matches(LAB_RESULT_PATTERNS),
-        appointment_action: matches(APPOINTMENT_PATTERNS),
-        general_health_question: matches(GENERAL_HEALTH_PATTERNS),
+        medication_query: medicationScore,
+        lab_result_query: labScore,
+        appointment_action: appointmentScore,
+        general_health_question: generalHealthScore,
+        ambiguous: 0,
         out_of_scope: matches(OUT_OF_SCOPE_PATTERNS),
     };
 
-    // Purely educational questions without first-person symptom ownership ("What is dizziness?")
-    // should route as general_health_question instead of triggering symptom intake.
+    // Purely educational questions with a health cue and without first-person symptom ownership
+    // ("What is dizziness?") should route as general_health_question instead of triggering symptom intake.
     if (
+        hasHealthCue &&
         EDUCATIONAL_QUESTION_RE.test(input) &&
         !FIRST_PERSON_EXPERIENCE_RE.test(input) &&
         scores.medication_query === 0 &&
@@ -136,7 +165,7 @@ export function classifyAroviaIntent(text: string): AroviaIntentResult {
             VAGUE_NON_CLINICAL_RE.test(input) ||
             SYMBOLS_OR_DIGITS_ONLY_RE.test(input);
         return {
-            intent: 'general_health_question',
+            intent: 'ambiguous',
             confidence: isVague ? 0.35 : input.length > 20 ? 0.65 : 0.55,
             evidence: [isVague ? 'ambiguous or greeting opener' : 'no specific keyword bucket'],
         };
@@ -188,6 +217,7 @@ export function formatIntentForPrompt(intent: AroviaIntentResult): string {
         '- If intent is lab_result_query, ask for the exact value/unit/range if not provided; do not guess lab interpretation.',
         '- If intent is appointment_action, help with next-step guidance and route to booking language; do not run symptom intake unless symptoms are also present.',
         '- If intent is general_health_question, answer directly with safe educational guidance and doctor signals.',
+        '- If intent is ambiguous, stay in health and wellness scope without blocking: answer safely if health-related or gently clarify how Arovia can help.',
         '- If intent is out_of_scope, briefly say Arovia can help with health and wellness questions only.',
         '=== END INTENT ROUTING ===',
     ].join('\n');
