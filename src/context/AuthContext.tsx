@@ -40,6 +40,11 @@ export interface DoctorProfile {
     updated_at: string;
 }
 
+export interface SignupResult {
+    requiresEmailConfirmation: boolean;
+    message: string;
+}
+
 interface AuthContextType {
     user: User | null;
     loading: boolean;
@@ -49,7 +54,10 @@ interface AuthContextType {
     updateProfile: (updates: Partial<Profile>) => Promise<void>;
     updateDoctorProfile: (updates: Partial<DoctorProfile>) => Promise<void>;
     updateUserMetadata: (data: Record<string, unknown>) => Promise<void>;
-    signup: (email: string, password: string, role?: UserRole) => Promise<void>;
+    signup: (email: string, password: string, role?: UserRole, fullName?: string) => Promise<SignupResult>;
+    resendConfirmationEmail: (email: string) => Promise<void>;
+    requestPasswordReset: (email: string) => Promise<{ message: string }>;
+    updatePassword: (newPassword: string) => Promise<void>;
     signInWithMagicLink: (email: string, role?: UserRole) => Promise<{ success: boolean; message: string }>;
     signInWithGoogle: (role?: UserRole) => Promise<void>;
     login: (email: string, password: string) => Promise<void>;
@@ -107,8 +115,17 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                     supabase.from('doctors').select('*').eq('user_id', userId).single(),
                 ]);
 
-                if (profileRes.error) throw profileRes.error;
-                setProfile(profileRes.data);
+                if (profileRes.error) {
+                    if (profileRes.error.code === 'PGRST116') {
+                        const { data: ensured, error: ensureErr } = await supabase.rpc('ensure_user_profile');
+                        if (ensureErr) throw ensureErr;
+                        setProfile((ensured as Profile) ?? null);
+                    } else {
+                        throw profileRes.error;
+                    }
+                } else {
+                    setProfile(profileRes.data);
+                }
 
                 // Only commit doctor profile if it actually exists
                 if (!doctorRes.error || doctorRes.error.code === 'PGRST116') {
@@ -121,10 +138,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                 const { data: profileData, error: profileError } = await supabase
                     .from('profiles').select('*').eq('id', userId).single();
 
-                if (profileError) throw profileError;
-                setProfile(profileData);
+                let resolvedProfile = profileData;
+                if (profileError) {
+                    if (profileError.code === 'PGRST116') {
+                        const { data: ensured, error: ensureErr } = await supabase.rpc('ensure_user_profile');
+                        if (ensureErr) throw ensureErr;
+                        resolvedProfile = ensured as Profile;
+                    } else {
+                        throw profileError;
+                    }
+                }
+                setProfile(resolvedProfile);
 
-                if (profileData?.role === 'doctor') {
+                if (resolvedProfile?.role === 'doctor') {
                     const { data: doctorData, error: doctorError } = await supabase
                         .from('doctors').select('*').eq('user_id', userId).single();
 
@@ -254,36 +280,79 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const signup = async (email: string, password: string, signupRole: UserRole = 'patient') => {
+    const signup = async (
+        email: string,
+        password: string,
+        signupRole: UserRole = 'patient',
+        fullName?: string
+    ): Promise<SignupResult> => {
+        const safeRole: UserRole = signupRole === 'doctor' ? 'doctor' : 'patient';
+        const trimmedName = fullName?.trim();
+        const normalizedEmail = email.trim().toLowerCase();
+
         const { data, error } = await supabase.auth.signUp({
-            email,
+            email: normalizedEmail,
             password,
             options: {
-                // Redirect URL for email confirmation (adjust per environment if needed)
                 emailRedirectTo: `${window.location.origin}/auth/callback`,
                 data: {
-                    role: signupRole,
+                    role: safeRole,
+                    ...(trimmedName ? { full_name: trimmedName } : {}),
                 },
             },
         });
         if (error) throw error;
 
-        // Check if session exists (Auto-login) or if email confirmation is required
+        // Supabase returns empty identities without an error when email confirmation
+        // is enabled and the email is already registered.
+        if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+            throw new Error('An account with this email already exists. Please log in or reset your password.');
+        }
+
         if (data.session) {
-            // Doctors complete onboarding first; patients land on dashboard and can build persona there
-            if (signupRole === 'doctor') {
+            if (safeRole === 'doctor') {
                 router.push("/doctor/onboarding");
             } else {
                 router.push("/dashboard");
             }
-        } else {
-            // Email confirmation required
-            // You might want to show a toast here or redirect to a "Check Email" page
-            // For now, we'll let the UI handle the "success" state (usually shows "Check email")
-            console.log("Signup successful, check email for confirmation.");
-            // Optionally redirect to login or check-email page
-            // router.push("/login?message=check_email");
+            return {
+                requiresEmailConfirmation: false,
+                message: 'Account created! Redirecting to your dashboard...',
+            };
         }
+
+        return {
+            requiresEmailConfirmation: true,
+            message: `We sent a confirmation link to ${normalizedEmail}. Please verify your email to activate your account.`,
+        };
+    };
+
+    const resendConfirmationEmail = async (email: string) => {
+        const { error } = await supabase.auth.resend({
+            type: 'signup',
+            email: email.trim().toLowerCase(),
+            options: {
+                emailRedirectTo: `${window.location.origin}/auth/callback`,
+            },
+        });
+        if (error) throw error;
+    };
+
+    const requestPasswordReset = async (email: string): Promise<{ message: string }> => {
+        const normalizedEmail = email.trim().toLowerCase();
+        const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+            redirectTo: `${window.location.origin}/auth/callback?next=/auth/reset-password`,
+        });
+        if (error) throw error;
+
+        return {
+            message: `If an account exists for ${normalizedEmail}, a password reset link has been sent to your inbox.`,
+        };
+    };
+
+    const updatePassword = async (newPassword: string) => {
+        const { error } = await supabase.auth.updateUser({ password: newPassword });
+        if (error) throw error;
     };
 
     const signInWithMagicLink = async (email: string, signupRole: UserRole = 'patient') => {
@@ -431,6 +500,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             updateDoctorProfile,
             updateUserMetadata,
             signup,
+            resendConfirmationEmail,
+            requestPasswordReset,
+            updatePassword,
             signInWithMagicLink,
             signInWithGoogle,
             login,
