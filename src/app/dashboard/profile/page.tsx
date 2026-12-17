@@ -14,6 +14,7 @@ import { Leaf, Flame, Droplets, Activity, AlertTriangle, ArrowRight } from "luci
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import { formatFamilyHistory, resolveHealthPersona } from "@/lib/healthPersona";
+import { getDefiningTraits } from "@/lib/ayurveda/prakriti/ayurvedicProfile";
 
 export default function ProfilePage() {
     const { user } = useAuth();
@@ -107,12 +108,9 @@ export default function ProfilePage() {
     };
     const familyHistoryDisplay = formatFamilyHistory(medical.family_history);
 
-    type AyurvedicProfileUi = {
-        primaryDosha: string;
-        doshicTendencies: { vata: number; pitta: number; kapha: number };
-        characteristics: string[];
-    };
-    const ayurvedicUi = ayurvedic as AyurvedicProfileUi | undefined;
+    // Stored Prakriti result in the shared `ayurvedic_profile` format (null if none)
+    const ayurvedicUi = ayurvedic;
+    const ayurvedicTraits = ayurvedic ? getDefiningTraits(ayurvedic) : [];
 
     // Helper to get Dosha Color
     const getDoshaColor = (dosha: string) => {
@@ -198,30 +196,30 @@ export default function ProfilePage() {
                                     <div className="flex items-center gap-3 text-sm">
                                         <span className="w-12 font-medium text-blue-600">Vata</span>
                                         <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                                            <div className="h-full bg-blue-400" style={{ width: `${ayurvedicUi!.doshicTendencies.vata}%` }} />
+                                            <div className="h-full bg-blue-400" style={{ width: `${ayurvedicUi!.scores.vata}%` }} />
                                         </div>
-                                        <span className="w-8 text-right text-slate-500">{ayurvedicUi!.doshicTendencies.vata}%</span>
+                                        <span className="w-8 text-right text-slate-500">{ayurvedicUi!.scores.vata}%</span>
                                     </div>
                                     <div className="flex items-center gap-3 text-sm">
                                         <span className="w-12 font-medium text-orange-600">Pitta</span>
                                         <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                                            <div className="h-full bg-orange-400" style={{ width: `${ayurvedicUi!.doshicTendencies.pitta}%` }} />
+                                            <div className="h-full bg-orange-400" style={{ width: `${ayurvedicUi!.scores.pitta}%` }} />
                                         </div>
-                                        <span className="w-8 text-right text-slate-500">{ayurvedicUi!.doshicTendencies.pitta}%</span>
+                                        <span className="w-8 text-right text-slate-500">{ayurvedicUi!.scores.pitta}%</span>
                                     </div>
                                     <div className="flex items-center gap-3 text-sm">
                                         <span className="w-12 font-medium text-green-600">Kapha</span>
                                         <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                                            <div className="h-full bg-green-400" style={{ width: `${ayurvedicUi!.doshicTendencies.kapha}%` }} />
+                                            <div className="h-full bg-green-400" style={{ width: `${ayurvedicUi!.scores.kapha}%` }} />
                                         </div>
-                                        <span className="w-8 text-right text-slate-500">{ayurvedicUi!.doshicTendencies.kapha}%</span>
+                                        <span className="w-8 text-right text-slate-500">{ayurvedicUi!.scores.kapha}%</span>
                                     </div>
                                 </div>
                             </div>
 
                             <div className="pt-2">
                                 <p className="text-sm text-slate-600 italic">
-                                    &quot;{ayurvedicUi!.characteristics[0]}&quot;
+                                    &quot;{ayurvedicTraits[0]}&quot;
                                 </p>
                             </div>
                         </CardContent>

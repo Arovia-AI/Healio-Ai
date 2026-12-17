@@ -13,11 +13,16 @@ import { Progress } from "@/components/ui/progress";
 import {
     ChevronRight, ChevronLeft, ShieldAlert, CheckCircle, X, Search,
     User, HeartPulse, Pill, AlertTriangle, Users, Leaf, Loader2,
-    Smile, CalendarDays, HelpCircle, Stethoscope
+    Smile, CalendarDays, HelpCircle, Stethoscope, Sparkles
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
+import { PHASE_CONFIG } from "@/lib/phaseConfig";
+import { ONBOARDING_PRAKRITI_QUESTIONS } from "@/lib/ayurveda/prakriti/onboardingQuestions";
+import type { PrakritiAnswers } from "@/lib/ayurveda/prakriti/prakritiEngine";
+import { buildAyurvedicProfile } from "@/lib/ayurveda/prakriti/ayurvedicProfile";
+import { PrakritiQuestionCard } from "@/components/prakriti/PrakritiQuestionCard";
 
 // ─── Medicine Types ───────────────────────────────────────────────────────────
 type MedicineEntry = { name: string; category: "Allopathic" | "Homeopathic" | "Ayurvedic" };
@@ -108,6 +113,20 @@ const STEP_META = [
     { icon: Leaf, title: "Lifestyle", desc: "Your day-to-day habits help us personalise recommendations." },
     { icon: ShieldAlert, title: "Consent & Privacy", desc: "How we protect your data — plain language, no jargon." },
 ];
+
+// "Your nature" (Prakriti) step: Phase 2, only shown when the flag is on.
+// It sits between Lifestyle and Consent, so Consent stays the last step.
+const SHOW_PRAKRITI_STEP = PHASE_CONFIG.showPrakritiAssessment;
+const NATURE_STEP = 8;
+const CONSENT_STEP = SHOW_PRAKRITI_STEP ? 9 : 8;
+const NATURE_META = {
+    icon: Sparkles,
+    title: "Your Nature",
+    desc: "12 quick questions about how you've been most of your life, not just lately.",
+};
+const STEPS = SHOW_PRAKRITI_STEP
+    ? [...STEP_META.slice(0, NATURE_STEP - 1), NATURE_META, ...STEP_META.slice(NATURE_STEP - 1)]
+    : STEP_META;
 
 // ─── Medicine Combobox (API-driven, 224k+ medicines) ─────────────────────────
 function MedicineCombobox({
@@ -341,7 +360,9 @@ export default function OnboardingWizard() {
     const [step, setStep] = useState(1);
     const [data, setData] = useState<OnboardingData>(INITIAL_DATA);
     const [saving, setSaving] = useState(false);
-    const totalSteps = 8;
+    const [natureAnswers, setNatureAnswers] = useState<PrakritiAnswers>({});
+    const [natureIndex, setNatureIndex] = useState(0);
+    const totalSteps = STEPS.length;
     const progress = (step / totalSteps) * 100;
     const router = useRouter();
     const { user, loading } = useAuth();
@@ -391,6 +412,12 @@ export default function OnboardingWizard() {
         setData((prev) => ({ ...prev, [type]: prev[type].filter((x) => x !== val) }));
     };
 
+    // Record a "Your nature" answer and move to the next question
+    const answerNature = (questionId: string, optionIndex: number) => {
+        setNatureAnswers((prev) => ({ ...prev, [questionId]: optionIndex }));
+        setNatureIndex((i) => Math.min(i + 1, ONBOARDING_PRAKRITI_QUESTIONS.length - 1));
+    };
+
     const handleComplete = async () => {
         if (loading) return;
         setSaving(true);
@@ -430,6 +457,12 @@ export default function OnboardingWizard() {
             wellness_goal: data.wellnessGoal,
         };
 
+        // Prakriti result, only if "Your nature" was shown and at least one question answered
+        const ayurvedic_profile = SHOW_PRAKRITI_STEP ? buildAyurvedicProfile(natureAnswers) : null;
+        if (ayurvedic_profile) {
+            Object.assign(profileData, { ayurvedic_profile });
+        }
+
         // Persist to localStorage first (offline fallback)
         const storageKey = user ? `arovia_pending_profile_${user.id}` : "arovia_pending_profile";
         localStorage.setItem(storageKey, JSON.stringify(profileData));
@@ -461,7 +494,9 @@ export default function OnboardingWizard() {
         }
     };
 
-    const { icon: StepIcon, title: stepTitle, desc: stepDesc } = STEP_META[step - 1];
+    const { icon: StepIcon, title: stepTitle, desc: stepDesc } = STEPS[step - 1];
+    const natureQuestion = ONBOARDING_PRAKRITI_QUESTIONS[natureIndex];
+    const natureAnsweredCount = Object.keys(natureAnswers).length;
 
     return (
         <div className="min-h-screen bg-gradient-to-b from-slate-50 to-white flex flex-col items-center p-4 pt-8 pb-10">
@@ -485,7 +520,7 @@ export default function OnboardingWizard() {
 
                     {/* Step pills */}
                     <div className="flex gap-1.5 pt-1">
-                        {STEP_META.map((s, i) => (
+                        {STEPS.map((s, i) => (
                             <div
                                 key={i}
                                 className={`flex-1 h-1 rounded-full transition-all duration-500 ${i < step ? "bg-teal-500" : i === step - 1 ? "bg-teal-300" : "bg-slate-200"}`}
@@ -889,8 +924,53 @@ export default function OnboardingWizard() {
                                     </div>
                                 )}
 
-                                {/* ── Step 8: Consent & Privacy ─────────────────── */}
-                                {step === 8 && (
+                                {/* ── Step 8 (Phase 2 flag): Your Nature ────────── */}
+                                {SHOW_PRAKRITI_STEP && step === NATURE_STEP && natureQuestion && (
+                                    <div className="space-y-4">
+                                        <div className="space-y-1.5">
+                                            <div className="flex justify-between text-xs font-medium text-slate-500">
+                                                <span>Question {natureIndex + 1} of {ONBOARDING_PRAKRITI_QUESTIONS.length}</span>
+                                                <span>{natureAnsweredCount} answered</span>
+                                            </div>
+                                            <Progress
+                                                value={((natureIndex + 1) / ONBOARDING_PRAKRITI_QUESTIONS.length) * 100}
+                                                className="h-1 bg-slate-100"
+                                            />
+                                        </div>
+
+                                        <PrakritiQuestionCard
+                                            key={natureQuestion.id}
+                                            question={natureQuestion}
+                                            selectedIndex={natureAnswers[natureQuestion.id]}
+                                            onSelect={(i) => answerNature(natureQuestion.id, i)}
+                                        />
+
+                                        <div className="flex items-center justify-between gap-3">
+                                            <button
+                                                type="button"
+                                                onClick={() => setNatureIndex((i) => Math.max(0, i - 1))}
+                                                disabled={natureIndex === 0}
+                                                className="min-h-11 text-xs font-medium text-slate-500 hover:text-slate-700 disabled:opacity-40 transition-colors"
+                                            >
+                                                <ChevronLeft className="inline h-3.5 w-3.5" /> Previous question
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setStep(CONSENT_STEP)}
+                                                className="min-h-11 text-xs font-medium text-teal-700 underline hover:text-teal-800 transition-colors"
+                                            >
+                                                Skip for now
+                                            </button>
+                                        </div>
+
+                                        <p className="text-xs text-slate-400 leading-relaxed">
+                                            You can answer the rest later from your profile. Self-assessment for wellness guidance, not a diagnosis.
+                                        </p>
+                                    </div>
+                                )}
+
+                                {/* ── Last step: Consent & Privacy ──────────────── */}
+                                {step === CONSENT_STEP && (
                                     <div className="space-y-3">
 
                                         {/* Compact header */}
@@ -991,7 +1071,7 @@ export default function OnboardingWizard() {
 
                                 <Button
                                     onClick={handleNext}
-                                    disabled={(step === 8 && !data.hasConsented) || (step === 1 && !data.wellnessGoal) || saving}
+                                    disabled={(step === CONSENT_STEP && !data.hasConsented) || (step === 1 && !data.wellnessGoal) || saving}
                                     className={`min-w-[150px] transition-all ${step === totalSteps
                                         ? "bg-gradient-to-r from-teal-600 to-teal-700 hover:from-teal-700 hover:to-teal-800 text-white shadow-lg shadow-teal-600/20 border-0"
                                         : "bg-slate-900 hover:bg-slate-800 text-white"}`}

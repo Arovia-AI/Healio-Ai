@@ -11,6 +11,7 @@ import { AlertTriangle, ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { Checklist, ChecklistItem } from "@/components/dashboard/Checklist";
 import { Timeline, TimelinePhase } from "@/components/dashboard/Timeline";
+import { formatPrakritiType, parseAyurvedicProfile, toPrakritiProfile } from "@/lib/ayurveda/prakriti/ayurvedicProfile";
 
 export default function PathwayPage() {
     const params = useParams();
@@ -20,6 +21,8 @@ export default function PathwayPage() {
     const [currentDay, setCurrentDay] = useState(1);
     const [startDate, setStartDate] = useState<Date>(new Date());
     const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
+    const savedPrakriti = parseAyurvedicProfile(user?.user_metadata?.ayurvedic_profile);
+    const prakritiLabel = savedPrakriti ? formatPrakritiType(savedPrakriti.type) : null;
 
     useEffect(() => {
         async function loadPathway() {
@@ -34,7 +37,8 @@ export default function PathwayPage() {
                 }
 
                 // 2. Mock Profile Data (In real app, fetch from DB)
-                const mockPrakriti = user?.user_metadata?.ayurvedic_profile || null;
+                const storedPrakriti = parseAyurvedicProfile(user?.user_metadata?.ayurvedic_profile);
+                const mockPrakriti = storedPrakriti ? toPrakritiProfile(storedPrakriti) : null;
                 const mockVikriti = null;
                 const mockAgni = null;
 
@@ -176,7 +180,7 @@ export default function PathwayPage() {
                                 </span>
                             </div>
                             <p className="text-slate-500">
-                                Personalized for your {user?.user_metadata?.ayurvedic_profile?.prakriti || "unique"} constitution
+                                Personalized for your {prakritiLabel || "unique"} constitution
                             </p>
                         </div>
                         <div className="flex gap-2">
