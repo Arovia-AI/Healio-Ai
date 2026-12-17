@@ -131,6 +131,7 @@ export async function middleware(request: NextRequest) {
     const authEntryRoutes = [
         '/login',
         '/signup',
+        '/forgot-password',
         '/doctor/signup',
         '/doctor/register',
     ];

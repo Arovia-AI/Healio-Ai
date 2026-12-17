@@ -12,9 +12,11 @@ const supabaseAnonKey =
 export async function GET(request: NextRequest) {
     const { searchParams, origin } = new URL(request.url)
     const code = searchParams.get('code')
-    const next = searchParams.get('next') ?? '/dashboard'
+    const tokenHash = searchParams.get('token_hash')
+    const otpType = searchParams.get('type') as 'recovery' | 'signup' | 'magiclink' | 'invite' | 'email_change' | 'email' | null
+    const next = searchParams.get('next') ?? (otpType === 'recovery' ? '/auth/reset-password' : '/dashboard')
 
-    if (!code) {
+    if (!code && !(tokenHash && otpType)) {
         return NextResponse.redirect(`${origin}/login?error=auth_code_error`)
     }
 
@@ -43,10 +45,15 @@ export async function GET(request: NextRequest) {
         },
     })
 
-    const { data, error } = await supabase.auth.exchangeCodeForSession(code)
+    const { data, error } = code
+        ? await supabase.auth.exchangeCodeForSession(code)
+        : await supabase.auth.verifyOtp({ token_hash: tokenHash!, type: otpType! })
 
     if (error || !data?.session?.user) {
-        return NextResponse.redirect(`${origin}/login?error=auth_code_error`)
+        const errorRedirect = otpType === 'recovery'
+            ? `${origin}/forgot-password?error=recovery_link_expired`
+            : `${origin}/login?error=auth_code_error`
+        return NextResponse.redirect(errorRedirect)
     }
 
     const metadata = data.session.user.user_metadata
@@ -57,7 +64,9 @@ export async function GET(request: NextRequest) {
     const safeNext = (next && next.startsWith('/') && !next.startsWith('//')) ? next : '/dashboard'
 
     let redirectTo = `${origin}${safeNext}`
-    if (safeNext === '/dashboard') {
+    if (safeNext.startsWith('/auth/reset-password')) {
+        redirectTo = `${origin}${safeNext}`
+    } else if (safeNext === '/dashboard') {
         if (role === 'admin') {
             redirectTo = `${origin}/admin`
         } else if (role === 'doctor') {

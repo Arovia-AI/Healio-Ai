@@ -18,6 +18,7 @@ export default function DoctorSignupPage() {
     const { signup } = useAuth();
     const [isLoading, setIsLoading] = useState(false);
     const [authError, setAuthError] = useState("");
+    const [authSuccess, setAuthSuccess] = useState("");
     const router = useRouter();
 
     const {
@@ -47,11 +48,15 @@ export default function DoctorSignupPage() {
 
     const onSubmit = async (data: SignupInput) => {
         setAuthError("");
+        setAuthSuccess("");
         setIsLoading(true);
 
         try {
             // Pass 'doctor' as the role
-            await signup(data.email, data.password, 'doctor');
+            const result = await signup(data.email, data.password, 'doctor');
+            if (result.requiresEmailConfirmation) {
+                setAuthSuccess(result.message);
+            }
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         } catch (err: any) {
             setAuthError(err.message || "Failed to create account. Please try again.");
@@ -176,6 +181,12 @@ export default function DoctorSignupPage() {
                             {authError && (
                                 <div className="p-3 rounded-lg bg-red-50 border border-red-100 text-red-600 text-sm font-medium flex items-center justify-center text-center">
                                     {authError}
+                                </div>
+                            )}
+
+                            {authSuccess && (
+                                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm font-medium flex items-center justify-center text-center">
+                                    {authSuccess}
                                 </div>
                             )}
 
