@@ -28,12 +28,12 @@ function PersonaRequiredBanner() {
                 </div>
 
                 <div className="space-y-2">
-                    <h2
+                    <h1
                         className="text-2xl font-bold tracking-tight text-[#1A1A2E]"
                         style={{ fontFamily: "var(--font-dm-serif), serif" }}
                     >
                         Build your health profile first
-                    </h2>
+                    </h1>
                     <p className="text-[15px] leading-relaxed text-[#555555]">
                         Complete your health persona first so Arovia can understand your medical background,
                         current medications, and allergies before giving you personalised advice.

@@ -180,6 +180,7 @@ export function ChatWindow({ messages, isLoading, onSendMessage, onWidgetActive,
 
     return (
         <div className="min-h-0 flex-1 overflow-y-auto py-6">
+            <h1 className="sr-only">New Consultation</h1>
             <div className="mx-auto max-w-3xl space-y-5 px-4">
                 {messages.map((msg, index) => {
                     const isLast = index === messages.length - 1;

@@ -16,8 +16,10 @@ export function DisclaimerBanner() {
                     </span>
                 </div>
                 <button
+                    type="button"
                     onClick={() => setExpanded((open) => !open)}
                     className="ml-2 shrink-0 rounded p-1 transition-colors hover:bg-amber-100"
+                    aria-expanded={expanded}
                     aria-label={expanded ? "Collapse disclaimer" : "Expand disclaimer"}
                 >
                     {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
