@@ -7,6 +7,13 @@ import { getParallelEmbeddings } from '@/lib/ai/jina';
 import { buildMedicalHistoryContext } from '@/lib/chat/consultationHistory';
 import { logLatency, alertIfSlow, SpanCollector } from '@/lib/chat/latencyMonitor';
 import {
+    classifyAroviaIntent,
+    shouldClarifyTurnOneIntent,
+    getTurnOneClarificationMessage,
+    formatIntentForPrompt,
+    creditActionForTurn,
+} from '@/lib/chat/intentClassifier';
+import {
     buildConversationIntakeState,
     formatConversationIntakeStateForPrompt,
     formatNextQuestionDecisionForPrompt,
@@ -18,10 +25,13 @@ import {
 } from '@/lib/diagnosis/dialogue';
 // ── Phase 1: RAG & Medical Accuracy imports ────────────────────────────────────
 import { computeBMI, getBMIClass } from '@/lib/diagnosis/advanced/PersonaEngine';
-import { buildEnrichedQuery, extractProfileContext } from '@/lib/rag/queryRewriter';
+import { buildEnrichedQuery, extractProfileContext, type ProfileContext } from '@/lib/rag/queryRewriter';
 import { applyAllergyFilter, serialiseFilteredChunks, hasAnyFlaggedChunk, type RetrievedChunk } from '@/lib/rag/safetyFilter';
 import { detectCompoundRedFlags, buildEmergencyResponseText } from '@/lib/safety/redFlagDetector';
 import { validateProfileConsistency, formatValidationWarningsForPrompt } from '@/lib/profile/clinicalValidator';
+import { validateOutputAgainstProfile, type ValidationProfile } from '@/lib/safety/outputValidator';
+import { checkInteractions } from '@/lib/diagnosis/ddi/checker';
+import { getExactSafetyFacts, type MedicalFact } from '@/lib/chat/memoryService';
 import {
     buildDrugInteractionPrompt,
     buildDosageGroundingPrompt,
@@ -153,16 +163,20 @@ function cleanLlmText(text: string): string {
 
 // ── RAG: Homeopathic (Boericke's Materia Medica) ───────────────────────────
 // Deduplicates by remedy_name — keeps only the highest-similarity chunk per remedy
-async function fetchBoerickeContext(embedding: number[]): Promise<string> {
+async function fetchBoerickeContext(embedding: number[] | null, queryText: string): Promise<RetrievedChunk[]> {
     try {
         const supabase = getSupabaseAdmin(); // singleton
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const { data } = await (supabase as any).rpc('match_boericke_embeddings', {
-            query_embedding: embedding,
-            match_threshold: 0.60,
+        const { data, error } = await (supabase as any).rpc('hybrid_match_boericke_embeddings', {
+            query_embedding: embedding ?? null,
+            query_text: queryText,
+            match_threshold: 0.58,
             match_count: 10,
         });
-        if (!data?.length) return '';
+        if (error) {
+            console.warn('[RAG] hybrid_match_boericke_embeddings warning:', error.message);
+        }
+        if (!data?.length) return [];
 
         // Deduplicate: keep only the HIGHEST-similarity chunk per remedy
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -176,76 +190,106 @@ async function fetchBoerickeContext(embedding: number[]): Promise<string> {
             }
         }
 
+        const minSim = 0.50;
         return [...seen.values()]
-            .filter(c => (c.similarity ?? 0) >= 0.60)
+            .filter(c => (c.similarity ?? 0) >= minSim)
             .sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))
             .slice(0, 5)
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            .map((c: any, i: number) =>
-                `[${i + 1}] REMEDY: ${c.remedy_name} | relevance: ${((c.similarity ?? 0) * 100).toFixed(0)}%\n${c.chunk_text}`
-            ).join('\n\n');
+            .map((c: any, i: number) => ({
+                content: `[${i + 1}] REMEDY: ${c.remedy_name} | relevance: ${((c.similarity ?? 0) * 100).toFixed(0)}%\n${c.chunk_text}`,
+                source: `Boericke:${c.remedy_name ?? 'unknown'}`,
+                score: Number(c.similarity ?? 0),
+            }));
     } catch {
-        return '';
+        return [];
     }
 }
 
 // ── RAG: Ayurvedic & Medical Knowledge Base ──────────────────────────────────
-// Unified Jina AI (768-dim) knowledge base covering:
+// Unified Jina AI (768-dim) + GIN FTS knowledge base covering:
 //   1. PlanetAyurveda — classical Ayurvedic texts, herbs & formulations
 //   2. NewSources — 13 medical/herbal books (Culpeper, Domestic Medicine, First Aid, etc.)
 //   3. WHO ICD-11 MMS 2024-01 — WHO disease classification ontology
-// NOTE: ALL sources use Jina AI 768-dim embeddings — pass jinaEmb only.
-async function fetchAyurvedicContext(jinaEmbedding: number[]): Promise<string> {
+//   4. NEWFiles — Classical medical/Ayurvedic/homeopathic reference library
+async function fetchAyurvedicContext(
+    jinaEmbedding: number[] | null,
+    queryText: string
+): Promise<{ medicalChunks: RetrievedChunk[]; icd11Chunks: RetrievedChunk[] }> {
     try {
         const supabase = getSupabaseAdmin(); // singleton
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const rpcCall = (supabase as any).rpc('search_ayurvedic_knowledge', {
-            query_embedding: jinaEmbedding,
+        const rpcCall = (supabase as any).rpc('hybrid_search_ayurvedic_knowledge', {
+            query_embedding: jinaEmbedding ?? null,
+            query_text: queryText,
             match_threshold: 0.52,
             match_count: 16,
         });
-        const { data } = await Promise.race([
+        const { data, error } = await Promise.race([
             rpcCall,
-            new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 6_000)),
+            new Promise<{ data: null; error?: { message: string } }>((resolve) =>
+                setTimeout(() => resolve({ data: null, error: { message: 'timeout' } }), 6_000)
+            ),
         ]);
-        if (!data?.length) return '';
+        if (error) {
+            console.warn('[RAG] hybrid_search_ayurvedic_knowledge warning:', error.message);
+        }
+        if (!data?.length) return { medicalChunks: [], icd11Chunks: [] };
 
         // Deduplicate: keep highest-similarity chunk per source+book+section combination
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const seen = new Map<string, any>();
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         for (const row of data as any[]) {
-            const key = `${row.source ?? ''}|${row.book ?? ''}|${row.section ?? ''}`.toLowerCase().trim();
-            if (!key || key === '||') continue;
+            const key = `${row.source ?? ''}|${row.book ?? ''}|${row.section ?? ''}|${row.page ?? ''}`.toLowerCase().trim();
+            if (!key || key === '|||') continue;
             if (!seen.has(key) || (row.similarity ?? 0) > (seen.get(key).similarity ?? 0)) {
                 seen.set(key, row);
             }
         }
 
-        return [...seen.values()]
-            .filter(c => (c.similarity ?? 0) >= 0.55)
+        const minSim = 0.48;
+        const ranked = [...seen.values()]
+            .filter(c => (c.similarity ?? 0) >= minSim)
             .sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))
-            .slice(0, 8)
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            .map((c: any, i: number) => {
-                const sourceLabel = c.source === 'WHO ICD-11 MMS 2024-01'
-                    ? `ICD-11 CODE: ${c.section?.replace('Code: ', '').split(' | ')[0] ?? ''} | ${c.book}`
-                    : `SOURCE: ${c.source ?? c.book} | BOOK: ${c.book}`;
-                return `[${i + 1}] ${sourceLabel} | SECTION: ${c.section ?? 'General'} | relevance: ${((c.similarity ?? 0) * 100).toFixed(0)}%\n${c.text}`;
-            }).join('\n\n');
+            .slice(0, 8);
+
+        const medicalChunks: RetrievedChunk[] = [];
+        const icd11Chunks: RetrievedChunk[] = [];
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        ranked.forEach((c: any, i: number) => {
+            const isIcd = c.source === 'WHO ICD-11 MMS 2024-01' || c.category === 'WHO ICD-11 MMS';
+            const sourceLabel = isIcd
+                ? `ICD-11 CODE: ${c.section?.replace('Code: ', '').split(' | ')[0] ?? ''} | ${c.book}`
+                : `SOURCE: ${c.source ?? c.book} | BOOK: ${c.book}`;
+            const chunk: RetrievedChunk = {
+                content: `[${i + 1}] ${sourceLabel} | SECTION: ${c.section ?? 'General'} | relevance: ${((c.similarity ?? 0) * 100).toFixed(0)}%\n${c.text}`,
+                source: String(c.source ?? c.book ?? 'ayurvedic_knowledge'),
+                score: Number(c.similarity ?? 0),
+            };
+            if (isIcd) {
+                icd11Chunks.push(chunk);
+            } else {
+                medicalChunks.push(chunk);
+            }
+        });
+
+        return { medicalChunks, icd11Chunks };
     } catch {
-        return '';
+        return { medicalChunks: [], icd11Chunks: [] };
     }
 }
 
-// ── RAG: Ayurvedic PDFs (Jina 768-dim) ───────────────────────────────────────
-async function fetchAyurvedicPdfContext(embedding768: number[] | null): Promise<string> {
-    if (!embedding768) return '';
+// ── RAG: Ayurvedic PDFs (Jina 768-dim + FTS fallback) ────────────────────────
+async function fetchAyurvedicPdfContext(embedding768: number[] | null, queryText: string): Promise<RetrievedChunk[]> {
+    if (!embedding768 && !queryText.trim()) return [];
     try {
         const supabase = getSupabaseAdmin();
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const rpcCall = (supabase as any).rpc('match_ayurvedic_pdfs', {
-            query_embedding: embedding768,
+        const rpcCall = (supabase as any).rpc('hybrid_match_ayurvedic_pdfs', {
+            query_embedding: embedding768 ?? null,
+            query_text: queryText,
             match_threshold: 0.60,
             match_count: 5,
         });
@@ -253,7 +297,7 @@ async function fetchAyurvedicPdfContext(embedding768: number[] | null): Promise<
             rpcCall,
             new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 5_000)),
         ]);
-        if (!data?.length) return '';
+        if (!data?.length) return [];
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const seen = new Map<string, any>();
@@ -265,38 +309,42 @@ async function fetchAyurvedicPdfContext(embedding768: number[] | null): Promise<
             }
         }
 
+        const minSim = 0.50;
         return [...seen.values()]
-            .filter(c => (c.similarity ?? 0) >= 0.60)
+            .filter(c => (c.similarity ?? 0) >= minSim)
             .sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))
             .slice(0, 3)
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            .map((c: any, i: number) =>
-                `[PDF${i + 1}] SOURCE: ${c.source_file} | PAGE: ${c.page_number} | relevance: ${((c.similarity ?? 0) * 100).toFixed(0)}%\n${c.chunk_text}`
-            ).join('\n\n');
+            .map((c: any, i: number) => ({
+                content: `[PDF${i + 1}] SOURCE: ${c.source_file} | PAGE: ${c.page_number} | relevance: ${((c.similarity ?? 0) * 100).toFixed(0)}%\n${c.chunk_text}`,
+                source: `PDF:${c.source_file ?? 'manual'}`,
+                score: Number(c.similarity ?? 0),
+            }));
     } catch {
-        return '';
+        return [];
     }
 }
 
 // ── RAG: Home Remedies (Dadi-Nani ke Nuskhe) ─────────────────────────────────
-// Source: nuskhe.json — 1,051 traditional household remedies
+// Source: nuskhe.json — traditional household remedies
 // IMPORTANT: These are IMMEDIATE kitchen-shelf remedies — haldi, adrak, tulsi,
 // shahad, nimbu, ajwain, jeera, pudina, lahsun. No pharmacy needed.
-async function fetchHomeRemedyContext(embedding3072: number[] | null): Promise<string> {
-    if (!embedding3072) return '';
+async function fetchHomeRemedyContext(embedding768: number[] | null, queryText: string): Promise<RetrievedChunk[]> {
+    if (!embedding768 && !queryText.trim()) return [];
     try {
         const supabase = getSupabaseAdmin(); // singleton
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const { data, error } = await (supabase as any).rpc('match_home_remedy_embeddings', {
-            query_embedding: embedding3072,
-            match_threshold: 0.58,
+        const { data, error } = await (supabase as any).rpc('hybrid_match_home_remedy_embeddings', {
+            query_embedding: embedding768 ?? null,
+            query_text: queryText,
+            match_threshold: 0.56,
             match_count: 8,
         });
         if (error) {
-            console.error('[RAG] home_remedy_embeddings RPC error:', error.message);
-            return '';
+            console.error('[RAG] hybrid home_remedy_embeddings RPC error:', error.message);
+            return [];
         }
-        if (!data?.length) return '';
+        if (!data?.length) return [];
 
         // Deduplicate by ailment+remedy_name
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -309,32 +357,40 @@ async function fetchHomeRemedyContext(embedding3072: number[] | null): Promise<s
             }
         }
 
+        const minSim = 0.50;
         return [...seen.values()]
-            .filter(c => (c.similarity ?? 0) >= 0.58)
+            .filter(c => (c.similarity ?? 0) >= minSim)
             .sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))
             .slice(0, 5)
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             .map((c: any, i: number) => {
                 const nameHindi = c.remedy_name_hindi ? ` / ${c.remedy_name_hindi}` : '';
                 const ailmentHindi = c.ailment_hindi ? ` (${c.ailment_hindi})` : '';
-                return [
-                    `[${i + 1}] AILMENT: ${c.ailment}${ailmentHindi} | NUSKHA: ${c.remedy_name}${nameHindi} | relevance: ${((c.similarity ?? 0) * 100).toFixed(0)}%`,
-                    c.chunk_text,
-                ].join('\n');
-            }).join('\n\n');
+                return {
+                    content: [
+                        `[${i + 1}] AILMENT: ${c.ailment}${ailmentHindi} | NUSKHA: ${c.remedy_name}${nameHindi} | relevance: ${((c.similarity ?? 0) * 100).toFixed(0)}%`,
+                        c.chunk_text,
+                    ].join('\n'),
+                    source: `HomeRemedy:${c.remedy_name ?? 'unknown'}`,
+                    score: Number(c.similarity ?? 0),
+                };
+            });
     } catch (e) {
         console.error('[RAG] Home remedy fetch error:', e);
-        return '';
+        return [];
     }
 }
 
 
 // ── Chat RAG Cache ───────────────────────────────────────────────────────────
-// Per-symptom-text cache that survives warm serverless re-use.
-// Keyed by first 150 chars of symptom summary + skipHomeRemedies flag.
+// Per-symptom-text cache storing raw chunks so safety filtering still runs per patient.
 // TTL: 5 min, max 150 entries.
 interface ChatRagCacheEntry {
-    context: string;
+    homeopathicChunks: RetrievedChunk[];
+    medicalBooksChunks: RetrievedChunk[];
+    ayurvedicPdfChunks: RetrievedChunk[];
+    homeRemedyChunks: RetrievedChunk[];
+    icd11Chunks: RetrievedChunk[];
     homeRemediesAvailable: boolean;
     ts: number;
 }
@@ -366,14 +422,77 @@ function setToRagCache(key: string, value: ChatRagCacheEntry): void {
     CHAT_RAG_CACHE.set(key, value);
 }
 
-// ── Parallelised multi-source RAG ─────────────────────────────────────────────
+function assembleFilteredRagSections(
+    entry: Omit<ChatRagCacheEntry, 'ts'>,
+    safetyProfile?: { allergies: string[]; conditions: string[] }
+): { context: string; homeRemediesAvailable: boolean; safetyFlagsApplied: boolean } {
+    const allergies = safetyProfile?.allergies ?? [];
+    const conditions = safetyProfile?.conditions ?? [];
+    const hasSafetyFilters = allergies.length > 0 || conditions.length > 0;
+    let safetyFlagsApplied = false;
+
+    const filterAndSerialise = (chunks: RetrievedChunk[]): string => {
+        if (!chunks.length) return '';
+        if (!hasSafetyFilters) return chunks.map((c) => c.content).join('\n\n');
+        const filtered = applyAllergyFilter(chunks, allergies, conditions);
+        if (hasAnyFlaggedChunk(filtered)) {
+            safetyFlagsApplied = true;
+        }
+        return serialiseFilteredChunks(filtered);
+    };
+
+    const homeopathicRaw = filterAndSerialise(entry.homeopathicChunks);
+    const medicalBooksRaw = filterAndSerialise(entry.medicalBooksChunks);
+    const ayurvedicPdfRaw = filterAndSerialise(entry.ayurvedicPdfChunks);
+    const homeRemedyRaw = filterAndSerialise(entry.homeRemedyChunks);
+    const icd11Raw = filterAndSerialise(entry.icd11Chunks);
+
+    const sections = [
+        homeopathicRaw && [
+            '[SECTION A: HOMEOPATHIC — Boerickes Materia Medica]',
+            'Use entries below ONLY for homeopathic_remedies JSON array.',
+            homeopathicRaw,
+        ].join('\n'),
+        medicalBooksRaw || ayurvedicPdfRaw ? [
+            '[SECTION B: AYURVEDIC & MEDICAL KNOWLEDGE BASE]',
+            'Sources: PlanetAyurveda classical texts, NewSources medical library (Culpeper\'s Herbal, Domestic Medicine, Herbal Simples, Weeds in Medicine, First Aid guides, Fasting & Health, Household Management, etc.), PDF Manuals.',
+            'FORMAL Ayurvedic herbs & formulations (Ashwagandha, Triphala, Sitopaladi, etc.) require Ayurvedic pharmacy.',
+            'Historical medical/herbal texts provide general guidance — always recommend physician consultation.',
+            'Use for ayurvedic_remedies JSON array. Cite the specific book source in your response.',
+            medicalBooksRaw,
+            ayurvedicPdfRaw ? `\n--- PDF Manuals ---\n${ayurvedicPdfRaw}` : '',
+        ].filter(Boolean).join('\n') : null,
+        homeRemedyRaw && [
+            '[SECTION C: DADI-NANI KE NUSKHE — Household Kitchen Remedies]',
+            'IMMEDIATE home remedies: haldi, adrak, tulsi, shahad, nimbu, ajwain, jeera, pudina.',
+            'NO pharmacy needed. Use ONLY for home_remedies JSON array.',
+            homeRemedyRaw,
+        ].join('\n'),
+        icd11Raw && [
+            '[SECTION D: WHO ICD-11 DISEASE CLASSIFICATION (2024-01 Release)]',
+            'Official WHO International Classification of Diseases, 11th Revision.',
+            'Use to identify disease categories, diagnostic criteria, inclusions/exclusions, and ICD-11 codes.',
+            'When relevant, mention the ICD-11 code and chapter in your response for clinical precision.',
+            icd11Raw,
+        ].join('\n'),
+    ].filter(Boolean);
+
+    return {
+        context: sections.length ? sections.join('\n\n') : '',
+        homeRemediesAvailable: entry.homeRemediesAvailable,
+        safetyFlagsApplied,
+    };
+}
+
+// ── Parallelised multi-source Hybrid RAG (Semantic + GIN FTS fallback) ─────────
 async function fetchAllContext(
     symptomSummary: string,
     skipHomeRemedies = false,
     spans?: SpanCollector,
     includeIndianCare = true,
-    personaId?: string
-): Promise<{ context: string; homeRemediesAvailable: boolean }> {
+    personaId?: string,
+    safetyProfile?: { allergies: string[]; conditions: string[] }
+): Promise<{ context: string; homeRemediesAvailable: boolean; safetyFlagsApplied: boolean }> {
     // ── Cache check ──────────────────────────────────────────────────────────
     const cacheKey = chatRagKey(symptomSummary, skipHomeRemedies, includeIndianCare, personaId);
     const cached = getFromRagCache(cacheKey);
@@ -381,92 +500,65 @@ async function fetchAllContext(
         console.log('[RAG] Cache HIT — skipping embed + RPC cycle');
         spans?.record('ragCacheHit', 0);
         spans?.setMeta({ ragCacheHit: true });
-        return { context: cached.context, homeRemediesAvailable: cached.homeRemediesAvailable };
+        return assembleFilteredRagSections(cached, safetyProfile);
     }
     if (cached) CHAT_RAG_CACHE.delete(cacheKey);
 
     try {
         const t0Embed = Date.now();
 
-        // ── Fire embedding in PARALLEL, all RAG tables via Jina ──────────────
-        // Jina (768-dim) → ALL tables:
-        //   boericke_embeddings, home_remedy_embeddings, ayurvedic_knowledge_embeddings
-        // ayurvedic_knowledge_embeddings covers PlanetAyurveda + NewSources (13 books)
-        //   + WHO ICD-11 MMS 2024-01 — all unified under Jina AI embeddings.
+        // ── Fire Jina embedding (768-dim) with graceful GIN FTS fallback if empty
         const { jina: jinaEmb } = await getParallelEmbeddings(symptomSummary);
-
-        // Single Jina embedding fans out to all knowledge base tables
-        const embedding = jinaEmb; // Jina → Boericke, HomeRemedies, Ayurvedic/Medical KB
+        const embedding = jinaEmb && jinaEmb.length > 0 ? jinaEmb : null;
 
         const embedDone = Date.now();
         spans?.record('embedJina', embedDone - t0Embed);
-        if (!embedding) return { context: '', homeRemediesAvailable: false };
+        if (!embedding) {
+            console.warn('[RAG] Embedding empty/unavailable; falling back to PostgreSQL GIN FTS hybrid RPCs');
+        }
 
         const t0Rpc = Date.now();
-        const [homeopathicRaw, ayurvedicRaw, homeRemedyRaw, ayurvedicPdfRaw] = await Promise.all([
-            fetchBoerickeContext(embedding),
-            includeIndianCare ? fetchAyurvedicContext(embedding) : Promise.resolve(''),
-            includeIndianCare && !skipHomeRemedies ? fetchHomeRemedyContext(embedding) : Promise.resolve(''),
-            includeIndianCare ? fetchAyurvedicPdfContext(embedding) : Promise.resolve(''),
+        const [homeopathicChunks, ayurvedicRes, homeRemedyChunks, ayurvedicPdfChunks] = await Promise.all([
+            fetchBoerickeContext(embedding, symptomSummary),
+            includeIndianCare
+                ? fetchAyurvedicContext(embedding, symptomSummary)
+                : Promise.resolve({ medicalChunks: [] as RetrievedChunk[], icd11Chunks: [] as RetrievedChunk[] }),
+            includeIndianCare && !skipHomeRemedies
+                ? fetchHomeRemedyContext(embedding, symptomSummary)
+                : Promise.resolve([] as RetrievedChunk[]),
+            includeIndianCare
+                ? fetchAyurvedicPdfContext(embedding, symptomSummary)
+                : Promise.resolve([] as RetrievedChunk[]),
         ]);
         const rpcDone = Date.now();
         spans?.record('ragBoericke', rpcDone - t0Rpc);
         spans?.record('ragAyurvedic', rpcDone - t0Rpc);
         if (includeIndianCare && !skipHomeRemedies) spans?.record('ragHomeRemedy', rpcDone - t0Rpc);
 
-        // Track whether home remedies RAG data was actually retrieved
-        const homeRemediesAvailable = includeIndianCare && !skipHomeRemedies && !!homeRemedyRaw;
+        const homeRemediesAvailable = includeIndianCare && !skipHomeRemedies && homeRemedyChunks.length > 0;
+        const entry: Omit<ChatRagCacheEntry, 'ts'> = {
+            homeopathicChunks,
+            medicalBooksChunks: ayurvedicRes.medicalChunks,
+            ayurvedicPdfChunks,
+            homeRemedyChunks,
+            icd11Chunks: ayurvedicRes.icd11Chunks,
+            homeRemediesAvailable,
+        };
 
-        // Split ayurvedic results into: Ayurvedic/Medical books vs WHO ICD-11 classification
-        const icd11Raw = ayurvedicRaw
-            ? ayurvedicRaw.split('\n\n').filter(chunk => chunk.includes('ICD-11 CODE:')).join('\n\n')
-            : '';
-        const medicalBooksRaw = ayurvedicRaw
-            ? ayurvedicRaw.split('\n\n').filter(chunk => !chunk.includes('ICD-11 CODE:')).join('\n\n')
-            : '';
+        const assembled = assembleFilteredRagSections(entry, safetyProfile);
+        console.log(
+            `[RAG] Mode=${embedding ? 'hybrid' : 'fts_only'} Chunks: Homeopathic=${homeopathicChunks.length}, MedicalBooks=${ayurvedicRes.medicalChunks.length}, PDF=${ayurvedicPdfChunks.length}, ICD11=${ayurvedicRes.icd11Chunks.length}, HomeRemedies=${homeRemedyChunks.length} (skipHomeRemedies=${skipHomeRemedies}, includeIndianCare=${includeIndianCare})`
+        );
 
-        const sections = [
-            homeopathicRaw && [
-                '[SECTION A: HOMEOPATHIC — Boerickes Materia Medica]',
-                'Use entries below ONLY for homeopathic_remedies JSON array.',
-                homeopathicRaw,
-            ].join('\n'),
-            medicalBooksRaw || ayurvedicPdfRaw ? [
-                '[SECTION B: AYURVEDIC & MEDICAL KNOWLEDGE BASE]',
-                'Sources: PlanetAyurveda classical texts, NewSources medical library (Culpeper\'s Herbal, Domestic Medicine, Herbal Simples, Weeds in Medicine, First Aid guides, Fasting & Health, Household Management, etc.), PDF Manuals.',
-                'FORMAL Ayurvedic herbs & formulations (Ashwagandha, Triphala, Sitopaladi, etc.) require Ayurvedic pharmacy.',
-                'Historical medical/herbal texts provide general guidance — always recommend physician consultation.',
-                'Use for ayurvedic_remedies JSON array. Cite the specific book source in your response.',
-                medicalBooksRaw,
-                ayurvedicPdfRaw ? `\n--- PDF Manuals ---\n${ayurvedicPdfRaw}` : ''
-            ].filter(Boolean).join('\n') : null,
-            homeRemedyRaw && [
-                '[SECTION C: DADI-NANI KE NUSKHE — Household Kitchen Remedies]',
-                'IMMEDIATE home remedies: haldi, adrak, tulsi, shahad, nimbu, ajwain, jeera, pudina.',
-                'NO pharmacy needed. Use ONLY for home_remedies JSON array.',
-                homeRemedyRaw,
-            ].join('\n'),
-            icd11Raw && [
-                '[SECTION D: WHO ICD-11 DISEASE CLASSIFICATION (2024-01 Release)]',
-                'Official WHO International Classification of Diseases, 11th Revision.',
-                'Use to identify disease categories, diagnostic criteria, inclusions/exclusions, and ICD-11 codes.',
-                'When relevant, mention the ICD-11 code and chapter in your response for clinical precision.',
-                icd11Raw,
-            ].join('\n'),
-        ].filter(Boolean);
-
-        const context = sections.length ? sections.join('\n\n') : '';
-        console.log(`[RAG] Sections: Homeopathic=${!!homeopathicRaw}, MedicalBooks=${!!medicalBooksRaw}, ICD11=${!!icd11Raw}, HomeRemedies=${homeRemediesAvailable} (skipHomeRemedies=${skipHomeRemedies}, includeIndianCare=${includeIndianCare})`);
-
-        // ── Store in cache ───────────────────────────────────────────────────
-        if (context) {
-            setToRagCache(cacheKey, { context, homeRemediesAvailable, ts: Date.now() });
+        // ── Store unfiltered chunks in cache so per-patient safety flags apply fresh ──
+        if (assembled.context) {
+            setToRagCache(cacheKey, { ...entry, ts: Date.now() });
         }
 
-        return { context, homeRemediesAvailable };
+        return assembled;
     } catch (e) {
         console.error('[RAG] Combined fetch error:', e);
-        return { context: '', homeRemediesAvailable: false };
+        return { context: '', homeRemediesAvailable: false, safetyFlagsApplied: false };
     }
 }
 
@@ -817,20 +909,6 @@ function languageDirectiveForPrompt(detectedLang: 'english' | 'hinglish' | 'hind
     return '';
 }
 
-type AroviaIntent =
-    | 'symptom_query'
-    | 'medication_query'
-    | 'lab_result_query'
-    | 'appointment_action'
-    | 'general_health_question'
-    | 'out_of_scope';
-
-interface AroviaIntentResult {
-    intent: AroviaIntent;
-    confidence: number;
-    evidence: string[];
-}
-
 interface DiagnosticPreferences {
     ayurvedicMode: boolean;
     showUncertainty: boolean;
@@ -872,74 +950,6 @@ function formatDiagnosticPreferencesForPrompt(preferences: DiagnosticPreferences
         'These user preferences override generic final-output remedy population rules unless emergency escalation requires otherwise.',
         '=== END USER DIAGNOSTIC DISPLAY PREFERENCES ===',
     ].join('\n');
-}
-
-function classifyAroviaIntent(text: string): AroviaIntentResult {
-    const input = text.toLowerCase().trim();
-    const matches = (patterns: RegExp[]) => patterns.filter((pattern) => pattern.test(input)).length;
-
-    const scores: Record<AroviaIntent, number> = {
-        symptom_query: matches([
-            /\b(fever|cough|cold|headache|pain|ache|rash|vomit|nausea|diarrhea|loose motion|dizziness|fatigue|weakness|swelling|itching|burning|acidity|gas|bukhar|khansi|dard|ulti|dast|chakkar|thakan|jalan|khujli)\b/i,
-            /\b(i have|i am feeling|feeling|suffering|symptom|since|for \d+|my child|my mother|my father)\b/i,
-        ]),
-        medication_query: matches([
-            /\b(medicine|medication|tablet|capsule|dose|dosage|side effect|interaction|antibiotic|paracetamol|ibuprofen|metformin|insulin|bp medicine|drug)\b/i,
-            /\b(can i take|should i take|safe to take|kitni dose|dawai|goli)\b/i,
-        ]),
-        lab_result_query: matches([
-            /\b(report|lab|blood test|cbc|lft|kft|hba1c|thyroid|tsh|creatinine|cholesterol|platelet|hemoglobin|urine test|xray|mri|ct scan)\b/i,
-        ]),
-        appointment_action: matches([
-            /\b(book|schedule|appointment|doctor near|consult doctor|reschedule|cancel appointment|slot|availability)\b/i,
-        ]),
-        general_health_question: matches([
-            /\b(what is|why does|how to prevent|healthy|diet|exercise|sleep|hydration|wellness|immunity|explain)\b/i,
-        ]),
-        out_of_scope: matches([
-            /\b(stock|crypto|code|homework|essay|movie|travel|loan|politics|weather|game|joke)\b/i,
-        ]),
-    };
-
-    const ranked = Object.entries(scores)
-        .sort((a, b) => b[1] - a[1]) as Array<[AroviaIntent, number]>;
-    const [intent, score] = ranked[0];
-
-    if (!input) return { intent: 'out_of_scope', confidence: 0.2, evidence: ['empty message'] };
-    if (score === 0) return { intent: 'general_health_question', confidence: input.length > 20 ? 0.62 : 0.35, evidence: ['no strong clinical keyword'] };
-
-    const secondScore = ranked[1]?.[1] ?? 0;
-    const confidence = Math.min(0.95, 0.62 + score * 0.16 + Math.max(0, score - secondScore) * 0.08);
-    return {
-        intent,
-        confidence,
-        evidence: Object.entries(scores)
-            .filter(([, value]) => value > 0)
-            .map(([key, value]) => `${key}:${value}`),
-    };
-}
-
-function formatIntentForPrompt(intent: AroviaIntentResult): string {
-    return [
-        '\n\n=== INTENT ROUTING ===',
-        `intent: ${intent.intent}`,
-        `confidence: ${intent.confidence.toFixed(2)}`,
-        `evidence: ${intent.evidence.join(', ') || 'none'}`,
-        'Rules:',
-        '- If intent is symptom_query, run the symptom intake naturally and ask at most one clinically useful next question.',
-        '- If intent is medication_query, focus on medication safety, dose uncertainty, and interactions; ask for the exact drug + dose only if missing.',
-        '- If intent is lab_result_query, ask for the exact value/unit/range if not provided; do not guess lab interpretation.',
-        '- If intent is appointment_action, help with next-step guidance and route to booking language; do not run symptom intake unless symptoms are also present.',
-        '- If intent is general_health_question, answer directly with safe educational guidance and doctor signals.',
-        '- If intent is out_of_scope, briefly say Arovia can help with health and wellness questions only.',
-        '=== END INTENT ROUTING ===',
-    ].join('\n');
-}
-
-function creditActionForTurn(intent: AroviaIntentResult, userTurns: number, isFinalTurn: boolean, ragWillBeFetched: boolean): string {
-    if (intent.intent === 'lab_result_query') return 'lab_report_analysis';
-    if (isFinalTurn || (ragWillBeFetched && userTurns >= 2) || (ragWillBeFetched && intent.intent === 'medication_query')) return 'rag_query';
-    return 'standard_chat';
 }
 
 async function reserveCreditsBeforeAi(
@@ -1717,16 +1727,205 @@ function buildFallbackDiagnosisCard(state: ConversationIntakeState) {
     };
 }
 
-function ensureFinalDiagnosisPayload(text: string, isFinalTurn: boolean, state: ConversationIntakeState): string {
+interface ChatSafetyContext {
+    age?: number | string | null;
+    gender?: string | null;
+    sexAtBirth?: string | null;
+    conditions: string[];
+    medications: string[];
+    allergies: string[];
+    pregnant?: boolean;
+    ayurvedicMode: boolean;
+}
+
+function getRemedyLabel(item: unknown): string {
+    if (typeof item === 'string') return item.trim().toLowerCase();
+    if (item && typeof item === 'object' && 'name' in item) {
+        return String((item as { name?: unknown }).name ?? '').trim().toLowerCase();
+    }
+    return '';
+}
+
+function filterBlockedRemedyArray(items: unknown, blockedNamesLower: string[]): unknown[] {
+    if (!Array.isArray(items)) return [];
+    if (!blockedNamesLower.length) return items;
+    return items.filter((item) => {
+        const name = getRemedyLabel(item);
+        if (!name) return true;
+        return !blockedNamesLower.some((b) => name.includes(b) || b.includes(name));
+    });
+}
+
+function annotateFlaggedRemedyArray(
+    items: unknown,
+    flaggedMap: Map<string, { reason: string; timingNote?: string }>
+): unknown[] {
+    if (!Array.isArray(items)) return [];
+    if (!flaggedMap.size) return items;
+    return items.map((item) => {
+        const name = getRemedyLabel(item);
+        if (!name || !item || typeof item !== 'object') return item;
+        for (const [flaggedName, info] of flaggedMap.entries()) {
+            if (name.includes(flaggedName) || flaggedName.includes(name)) {
+                const rec = { ...(item as Record<string, unknown>) };
+                const cautionNote = info.timingNote
+                    ? `Caution (${info.timingNote}): ${info.reason}`
+                    : `Caution: ${info.reason}`;
+                if (typeof rec.method === 'string' && !rec.method.includes('Caution')) {
+                    rec.method = `${rec.method} — ${cautionNote}`;
+                } else if (typeof rec.preparation === 'string' && !rec.preparation.includes('Caution')) {
+                    rec.preparation = `${rec.preparation} — ${cautionNote}`;
+                } else if (typeof rec.description === 'string' && !rec.description.includes('Caution')) {
+                    rec.description = `${rec.description} (${cautionNote})`;
+                }
+                rec.evidence_label = 'Avoid or consult first';
+                return rec;
+            }
+        }
+        return item;
+    });
+}
+
+function sanitizeDiagnosisCardWithSafety(
+    rawCard: Record<string, unknown>,
+    safetyCtx?: ChatSafetyContext
+): Record<string, unknown> {
+    const card: Record<string, unknown> = { ...rawCard };
+
+    if (!safetyCtx) return card;
+
+    if (!safetyCtx.ayurvedicMode) {
+        card.ayurvedic_remedies = [];
+        card.home_remedies = [];
+    }
+
+    const homeopathic = Array.isArray(card.homeopathic_remedies) ? card.homeopathic_remedies : [];
+    const ayurvedic = Array.isArray(card.ayurvedic_remedies) ? card.ayurvedic_remedies : [];
+    const home = Array.isArray(card.home_remedies) ? card.home_remedies : [];
+
+    const ddiResult = checkInteractions({
+        userMedications: safetyCtx.medications,
+        userConditions: safetyCtx.conditions,
+        homeopathicRemedies: homeopathic,
+        ayurvedicRemedies: ayurvedic,
+        homeRemedies: home,
+        userProfile: { pregnant: Boolean(safetyCtx.pregnant) },
+    });
+
+    const blockedNamesLower = ddiResult.blockedRemedies
+        .map((b) => getRemedyLabel(b.remedy))
+        .filter(Boolean);
+
+    const flaggedMap = new Map<string, { reason: string; timingNote?: string }>();
+    for (const flagged of ddiResult.flaggedRemedies) {
+        const key = getRemedyLabel(flagged.remedy);
+        if (key && !flaggedMap.has(key)) {
+            flaggedMap.set(key, { reason: flagged.reason, timingNote: flagged.timingNote });
+        }
+    }
+
+    const filteredHomeo = annotateFlaggedRemedyArray(filterBlockedRemedyArray(homeopathic, blockedNamesLower), flaggedMap);
+    const filteredAyur = annotateFlaggedRemedyArray(filterBlockedRemedyArray(ayurvedic, blockedNamesLower), flaggedMap);
+    const filteredHome = annotateFlaggedRemedyArray(filterBlockedRemedyArray(home, blockedNamesLower), flaggedMap);
+
+    card.homeopathic_remedies = filteredHomeo;
+    card.ayurvedic_remedies = filteredAyur;
+    card.home_remedies = filteredHome;
+
+    const existingFlags = Array.isArray(card.red_flags)
+        ? (card.red_flags as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
+    const mergedFlags = [...existingFlags, ...ddiResult.interactionAlerts];
+
+    const validatorInput: Record<string, unknown> = {
+        ...card,
+        diagnosis: typeof card.primaryCondition === 'string' ? card.primaryCondition : undefined,
+        summary: typeof card.care_plan === 'string' ? card.care_plan : undefined,
+        rationale: typeof card.bayesianFactors === 'string' ? card.bayesianFactors : undefined,
+        warnings: mergedFlags,
+        redFlags: mergedFlags,
+        recommendations: Array.isArray(card.lifestyle_advice) ? card.lifestyle_advice : undefined,
+        remedies: [...filteredHomeo, ...filteredAyur, ...filteredHome],
+    };
+
+    const validationProfile: ValidationProfile = {
+        age: safetyCtx.age,
+        gender: safetyCtx.gender,
+        sexAtBirth: safetyCtx.sexAtBirth,
+        blockedRemedies: blockedNamesLower,
+    };
+
+    const validation = validateOutputAgainstProfile(validatorInput, validationProfile);
+    let finalFlags = mergedFlags;
+    if (!validation.isValid && validation.sanitizedJson) {
+        if (Array.isArray(validation.sanitizedJson.warnings)) {
+            finalFlags = (validation.sanitizedJson.warnings as unknown[]).filter(
+                (x): x is string => typeof x === 'string' && x.trim().length > 0
+            );
+        }
+        if (typeof validation.sanitizedJson.rationale === 'string') {
+            card.bayesianFactors = validation.sanitizedJson.rationale;
+        }
+        if (typeof validation.sanitizedJson.summary === 'string') {
+            card.care_plan = validation.sanitizedJson.summary;
+        }
+        if (validation.fieldViolations.some((v) => v.term === 'aspirin')) {
+            const scrubAspirin = (s: string) =>
+                s.replace(/\b(aspirin|acetylsalicylic acid|disprin|ecosprin|asprin)\b/gi, '[aspirin avoided in pediatric age]');
+            if (typeof card.care_plan === 'string') card.care_plan = scrubAspirin(card.care_plan);
+            finalFlags.unshift('Pediatric safety: Avoid aspirin or salicylates in children under 12 due to Reye syndrome risk.');
+        }
+    }
+
+    card.red_flags = Array.from(new Set(finalFlags));
+    return card;
+}
+
+function replaceLargestFencedJson(text: string, card: Record<string, unknown>): string {
+    const matches = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)];
+    let bestMatch: RegExpMatchArray | null = null;
+    let bestSize = -1;
+
+    for (const m of matches) {
+        const raw = m[1] ?? '';
+        const firstBrace = raw.indexOf('{');
+        const lastBrace = raw.lastIndexOf('}');
+        if (firstBrace !== -1 && lastBrace >= firstBrace && lastBrace - firstBrace > bestSize) {
+            bestSize = lastBrace - firstBrace;
+            bestMatch = m;
+        }
+    }
+
+    const serialized = `\`\`\`json\n${JSON.stringify(card, null, 2)}\n\`\`\``;
+    if (bestMatch && bestMatch.index !== undefined) {
+        const start = bestMatch.index;
+        const end = start + bestMatch[0].length;
+        return `${text.slice(0, start)}${serialized}${text.slice(end)}`;
+    }
+
+    return `${text}\n\n${serialized}`;
+}
+
+function ensureFinalDiagnosisPayload(
+    text: string,
+    isFinalTurn: boolean,
+    state: ConversationIntakeState,
+    safetyCtx?: ChatSafetyContext
+): string {
     const safeText = repairDanglingUiHintPrompt(text).trim();
     if (!isFinalTurn) return safeText;
 
-    if (parseFirstFencedJson(safeText)) return safeText;
+    const parsed = parseFirstFencedJson(safeText);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const verified = sanitizeDiagnosisCardWithSafety(parsed as Record<string, unknown>, safetyCtx);
+        return replaceLargestFencedJson(safeText, verified);
+    }
 
     const prefix = (safeText.split(/```(?:json)?/)[0] || '').trim() ||
         "Based on everything you've shared, here's what I've found.";
-    const fallbackCard = buildFallbackDiagnosisCard(state);
-    return `${prefix}\n\n\`\`\`json\n${JSON.stringify(fallbackCard, null, 2)}\n\`\`\``;
+    const fallbackCard = buildFallbackDiagnosisCard(state) as Record<string, unknown>;
+    const verifiedFallback = sanitizeDiagnosisCardWithSafety(fallbackCard, safetyCtx);
+    return `${prefix}\n\n\`\`\`json\n${JSON.stringify(verifiedFallback, null, 2)}\n\`\`\``;
 }
 
 function streamTextResponse(text: string, customHeaders?: Record<string, string>): Response {
@@ -1815,7 +2014,7 @@ export async function POST(req: NextRequest) {
         const serviceClient = getSupabaseAdmin() as any; // singleton
 
         const t0Db = Date.now();
-        const [usageResult, personaResult, historyResult, userProfileResult] = await Promise.allSettled([
+        const [usageResult, personaResult, historyResult, userProfileResult, safetyFactsResult] = await Promise.allSettled([
             // 1. Usage check
             serviceClient.rpc('increment_chat_count', { p_user_id: userId }),
             // 2. Persona fetch (skip if no personaId)
@@ -1836,6 +2035,10 @@ export async function POST(req: NextRequest) {
                 .limit(10),
             // 4. Full user profile (medical_profile from verified Auth user record)
             serviceClient.auth.admin.getUserById(userId),
+            // 5. Verified immutable/safety medical facts from longitudinal memory
+            personaId
+                ? Promise.resolve([] as MedicalFact[])
+                : getExactSafetyFacts(userId).catch(() => [] as MedicalFact[]),
         ]);
 
         const dbMs = Date.now() - t0Db;
@@ -1875,8 +2078,9 @@ export async function POST(req: NextRequest) {
             console.warn('[chat/route] Usage check skipped:', usageResult.reason);
         }
 
-        // Handle persona result (family member override)
+        // Handle persona result (family member override) & resolved active safety profile
         let personaContext = '';
+        let resolvedPersonaProfile: ProfileContext | null = null;
         if (personaResult.status === 'fulfilled' && personaResult.value) {
             const { data: persona } = personaResult.value as { data: Record<string, unknown> | null };
             if (persona) {
@@ -1893,13 +2097,32 @@ export async function POST(req: NextRequest) {
                     personaContext += `IMPORTANT: This patient is a child (${p.age} years old). Use gentle language. Always recommend consulting a pediatrician. Avoid adult-dose remedies.\n`;
                 }
                 personaContext += `Tailor ALL advice to this family member's profile, not the account holder.\n`;
+
+                resolvedPersonaProfile = {
+                    age: p.age ?? null,
+                    gender: p.gender ?? null,
+                    conditions: Array.isArray(p.conditions) ? p.conditions.filter(Boolean) : [],
+                    medications: [],
+                    allergies: p.allergies ? p.allergies.split(',').map((s) => s.trim()).filter(Boolean) : [],
+                };
             }
         } else if (personaResult.status === 'rejected') {
             console.warn('[chat/route] Persona fetch skipped:', personaResult.reason);
         }
 
-        // Handle user's own medical profile (auto-injected into every prompt)
+        // Handle user's own medical profile + exact longitudinal safety facts
         let patientProfileContext = '';
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let resolvedUserMeta: Record<string, any> | undefined;
+        let resolvedSelfProfile: ProfileContext = {
+            age: null,
+            gender: null,
+            conditions: [],
+            medications: [],
+            allergies: [],
+        };
+        let isSelfPregnant = false;
+
         if (userProfileResult.status === 'fulfilled' && userProfileResult.value) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const profileResponse = userProfileResult.value as { data: { user?: { user_metadata?: Record<string, any> } }; error?: { message?: string } | null };
@@ -1907,28 +2130,79 @@ export async function POST(req: NextRequest) {
                 console.warn('[chat/route] User profile fetch failed:', profileResponse.error.message);
             }
             const userMeta = profileResponse.data?.user?.user_metadata;
+            resolvedUserMeta = userMeta;
             if (userMeta) {
                 patientProfileContext = buildPatientProfileContext(userMeta);
                 if (patientProfileContext) {
                     console.log('[PROFILE] Patient profile injected into prompt');
                 }
-                // ── Clinical profile consistency validation ──────────────────
-                const profileCtx = extractProfileContext(userMeta);
-                const profileWarnings = validateProfileConsistency({
-                    age: profileCtx.age,
-                    conditions: profileCtx.conditions,
-                    medications: profileCtx.medications,
-                    allergies: profileCtx.allergies,
-                });
-                if (profileWarnings.length) {
-                    const warningBlock = formatValidationWarningsForPrompt(profileWarnings);
-                    if (warningBlock) patientProfileContext += warningBlock;
-                    console.log(`[PROFILE] ${profileWarnings.length} clinical consistency warning(s) injected`);
-                }
+                resolvedSelfProfile = extractProfileContext(userMeta);
+                const mp = (userMeta.medical_profile || {}) as Record<string, unknown>;
+                isSelfPregnant = Boolean(mp.pregnant || mp.isPregnant);
             }
         } else if (userProfileResult.status === 'rejected') {
             console.warn('[chat/route] User profile fetch failed:', userProfileResult.reason);
         }
+
+        const safetyFacts: MedicalFact[] =
+            safetyFactsResult.status === 'fulfilled' && Array.isArray(safetyFactsResult.value)
+                ? safetyFactsResult.value
+                : [];
+
+        if (!resolvedPersonaProfile && safetyFacts.length > 0) {
+            const factLines: string[] = [];
+            const seenFact = new Set<string>();
+            for (const fact of safetyFacts) {
+                const textVal = fact.fact_text?.trim();
+                if (!textVal) continue;
+                const lower = textVal.toLowerCase();
+                if (!seenFact.has(lower)) {
+                    seenFact.add(lower);
+                    factLines.push(`- [${fact.category}] ${textVal}`);
+                }
+                if (fact.category === 'allergy' && !resolvedSelfProfile.allergies.some((a) => a.toLowerCase() === lower)) {
+                    resolvedSelfProfile.allergies.push(textVal);
+                } else if (fact.category === 'medication' && !resolvedSelfProfile.medications.some((m) => m.toLowerCase() === lower)) {
+                    resolvedSelfProfile.medications.push(textVal);
+                } else if (fact.category === 'chronic_condition' && !resolvedSelfProfile.conditions.some((c) => c.toLowerCase() === lower)) {
+                    resolvedSelfProfile.conditions.push(textVal);
+                }
+            }
+            if (factLines.length > 0) {
+                patientProfileContext += `\n=== VERIFIED LONGITUDINAL MEDICAL FACTS ===\n${factLines.slice(0, 12).join('\n')}\nNever recommend contraindicated treatments against these verified facts.\n`;
+            }
+        }
+
+        if (!resolvedPersonaProfile && resolvedSelfProfile) {
+            const profileWarnings = validateProfileConsistency({
+                age: resolvedSelfProfile.age,
+                conditions: resolvedSelfProfile.conditions,
+                medications: resolvedSelfProfile.medications,
+                allergies: resolvedSelfProfile.allergies,
+            });
+            if (profileWarnings.length) {
+                const warningBlock = formatValidationWarningsForPrompt(profileWarnings);
+                if (warningBlock) patientProfileContext += warningBlock;
+                console.log(`[PROFILE] ${profileWarnings.length} clinical consistency warning(s) injected`);
+            }
+        }
+
+        const activeProfileForSafety = resolvedPersonaProfile ?? resolvedSelfProfile;
+        const activePregnant = resolvedPersonaProfile
+            ? activeProfileForSafety.conditions.some((c) => /pregnan/i.test(c))
+            : isSelfPregnant || activeProfileForSafety.conditions.some((c) => /pregnan/i.test(c));
+        const activeSafetyContext: ChatSafetyContext = {
+            age: activeProfileForSafety.age,
+            gender: activeProfileForSafety.gender,
+            sexAtBirth: resolvedPersonaProfile
+                ? resolvedPersonaProfile.gender
+                : (resolvedUserMeta?.medical_profile?.sexAtBirth ?? resolvedUserMeta?.sexAtBirth ?? activeProfileForSafety.gender),
+            conditions: activeProfileForSafety.conditions,
+            medications: activeProfileForSafety.medications,
+            allergies: activeProfileForSafety.allergies,
+            pregnant: activePregnant,
+            ayurvedicMode: diagnosticPreferences.ayurvedicMode,
+        };
 
         // Token overflow protection with a minimum rolling context window of 8 turns.
         let dynamicMaxMessages = 16;
@@ -1957,18 +2231,9 @@ export async function POST(req: NextRequest) {
         const lastUserMsg = (processedMessages as { role: string; content: string }[])
             .filter(m => m.role === 'user')
             .pop()?.content ?? '';
-        const intentResult = classifyAroviaIntent(lastUserMsg);
 
-        if (userTurns === 1 && !isFollowUpMode && intentResult.confidence < 0.75) {
-            return streamTextResponse(
-                "I want to understand correctly. Is this about a symptom you are feeling, a medicine, a lab report, or booking a doctor?",
-                {
-                    'X-Intent': intentResult.intent,
-                    'X-Intent-Confidence': intentResult.confidence.toFixed(2),
-                }
-            );
-        }
-
+        // Always evaluate clinical intake & red-flag escalation BEFORE any Turn-1
+        // clarification gate so life-threatening symptoms can never be intercepted.
         const conversationIntakeState = buildConversationIntakeState(processedMessages);
         const nextQuestionDecision = selectNextQuestionDecision(conversationIntakeState);
 
@@ -1976,6 +2241,18 @@ export async function POST(req: NextRequest) {
             return streamTextResponse(
                 EMERGENCY_RESPONSE,
                 { 'X-Intake-Decision': 'escalate' }
+            );
+        }
+
+        const intentResult = classifyAroviaIntent(lastUserMsg);
+
+        if (userTurns === 1 && !isFollowUpMode && shouldClarifyTurnOneIntent(lastUserMsg, intentResult)) {
+            return streamTextResponse(
+                getTurnOneClarificationMessage(lastUserMsg),
+                {
+                    'X-Intent': intentResult.intent,
+                    'X-Intent-Confidence': intentResult.confidence.toFixed(2),
+                }
             );
         }
 
@@ -2087,45 +2364,33 @@ export async function POST(req: NextRequest) {
                 const personaCacheKey = typeof personaId === 'string' && personaId.trim() ? personaId.trim() : undefined;
 
                 // ── Profile-aware RAG query enrichment (§2.1) ────────────────
-                // Extract profile from user metadata for query enrichment
-                let enrichedSymptomQuery = symptomSummary;
-                if (userProfileResult.status === 'fulfilled' && userProfileResult.value) {
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    const _meta = (userProfileResult.value as { data: { user?: { user_metadata?: Record<string, any> } } })?.data?.user?.user_metadata;
-                    if (_meta) {
-                        const _profileCtx = extractProfileContext(_meta);
-                        enrichedSymptomQuery = buildEnrichedQuery(symptomSummary, _profileCtx);
-                        if (enrichedSymptomQuery !== symptomSummary) {
-                            console.log(`[RAG] Query enriched: +${enrichedSymptomQuery.length - symptomSummary.length} chars`);
-                        }
-                    }
+                // Enrich with resolved active profile (family persona or self + verified facts)
+                const enrichedSymptomQuery = buildEnrichedQuery(symptomSummary, activeProfileForSafety);
+                if (enrichedSymptomQuery !== symptomSummary) {
+                    console.log(`[RAG] Query enriched: +${enrichedSymptomQuery.length - symptomSummary.length} chars`);
                 }
 
-                // Skip slow 3072-dim home remedy embedding on non-final turns
+                // Skip home remedy lookup on non-final turns; run chunk-level allergy filtering
                 const t0Rag = Date.now();
-                const ragResult = await fetchAllContext(enrichedSymptomQuery, !isFinalTurn, spans, diagnosticPreferences.ayurvedicMode, personaCacheKey);
+                const ragResult = await fetchAllContext(
+                    enrichedSymptomQuery,
+                    !isFinalTurn,
+                    spans,
+                    diagnosticPreferences.ayurvedicMode,
+                    personaCacheKey,
+                    {
+                        allergies: activeSafetyContext.allergies,
+                        conditions: activeSafetyContext.conditions,
+                    }
+                );
                 const ragMs = Date.now() - t0Rag;
                 logLatency('rag', ragMs);
                 spans.record('rag', ragMs);
                 ragContext = ragResult.context;
                 homeRemediesAvailable = ragResult.homeRemediesAvailable;
 
-                // ── Post-retrieval allergy/contraindication safety filter (§2.2) ──
-                if (ragContext && userProfileResult.status === 'fulfilled' && userProfileResult.value) {
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    const _filterMeta = (userProfileResult.value as { data: { user?: { user_metadata?: Record<string, any> } } })?.data?.user?.user_metadata;
-                    if (_filterMeta) {
-                        const _fc = extractProfileContext(_filterMeta);
-                        if (_fc.allergies.length || _fc.conditions.length) {
-                            // Wrap the raw string context as a single annotated chunk for filtering
-                            const rawChunks: RetrievedChunk[] = [{ content: ragContext, source: 'rag', score: 1 }];
-                            const filteredChunks = applyAllergyFilter(rawChunks, _fc.allergies, _fc.conditions);
-                            ragContext = serialiseFilteredChunks(filteredChunks);
-                            if (hasAnyFlaggedChunk(filteredChunks)) {
-                                console.log('[SAFETY] Allergy/contraindication flag(s) applied to RAG context');
-                            }
-                        }
-                    }
+                if (ragResult.safetyFlagsApplied) {
+                    console.log('[SAFETY] Chunk-level allergy/contraindication flag(s) applied to RAG context');
                 }
 
                 if (ragContext) {
@@ -2146,18 +2411,20 @@ The following data was retrieved from our verified databases. You MUST use this 
 ${diagnosticPreferences.ayurvedicMode
     ? 'the homeopathic_remedies, ayurvedic_remedies, and home_remedies sections in your final JSON output.'
     : 'the homeopathic_remedies section in your final JSON output only. Leave ayurvedic_remedies and home_remedies empty because Ayurvedic Mode is OFF.'}
-Do NOT ignore this data. Do NOT hallucinate remedies that contradict this data.
+Do NOT ignore this data. Do NOT invent clinical statistics, unverified remedies, or textbook citations not grounded here or in standard practice.
 
 ${ragContext}
 
 === END OF KNOWLEDGE BASE ===
 
 ${SYSTEM_PROMPT}`
-            : SYSTEM_PROMPT;
+            : `${SYSTEM_PROMPT}
+
+[GROUNDING NOTICE: No database excerpts were available for this query. Stay conservative, do NOT fabricate specific textbook citations, Boericke page quotes, or drug dosages, and advise qualified medical evaluation for definitive diagnosis or treatment.]`;
         
         if (isFinalTurn && typeof FINAL_DIAGNOSIS_OUTPUT_RULES !== 'undefined') {
             finalSystemPrompt += '\n\n' + FINAL_DIAGNOSIS_OUTPUT_RULES;
-            finalSystemPrompt += '\nHOMEOPATHY COMPLETENESS: Unless escalation_level is L4 or L5, include at least 2 symptom-matched homeopathic_remedies. Do not make "Individualized homeopathic support" the only homeopathic entry. Match remedy choice to the active symptom pattern and include practitioner-consult cautions.';
+            finalSystemPrompt += '\nHOMEOPATHY COMPLETENESS: Unless escalation_level is L4 or L5, include at least 2 symptom-matched homeopathic_remedies grounded in Boericke Materia Medica above when retrieved. Match remedy choice to the active symptom pattern and include practitioner-consult cautions.';
         }
 
         finalSystemPrompt += formatDiagnosticPreferencesForPrompt(diagnosticPreferences);
@@ -2166,10 +2433,9 @@ ${SYSTEM_PROMPT}`
             finalSystemPrompt += `\n\n${languageDirective}`;
         }
 
-        // Failure Mode 4 fix: If home remedy embedding timed out, inject fallback instruction
-        // so the model uses authoritative knowledge instead of hallucinating or leaving empty
+        // Grounded comfort fallback when Section C has no matching chunks
         if (diagnosticPreferences.ayurvedicMode && !homeRemediesAvailable && isFinalTurn) {
-            finalSystemPrompt += '\n[NOTE: SECTION C RAG data was unavailable this turn due to embedding timeout. Use your authoritative traditional Indian household remedy knowledge for the home_remedies array. You MUST still include at least 2 home remedies. Do NOT leave it empty.]';
+            finalSystemPrompt += '\n[NOTE: SECTION C household remedy database returned no exact chunk match for this query. Include 1-2 gentle, widely established general comfort self-care measures (e.g., warm hydration, salt-water gargle, rest) ONLY when safe for the patient allergies/conditions, marked as "Common self-care", or leave empty if contraindicated. Do NOT invent obscure herbal claims or fake citations.]';
         }
 
         // ── Patient profile injection (always present) ─────────────────────
@@ -2269,11 +2535,19 @@ Keep it helpful and do not perform any automated database write yourself.
             finalSystemPrompt += medicalHistoryContext;
         }
 
+        const isActiveSymptomIntake =
+            intentResult.intent === 'symptom_query' ||
+            conversationIntakeState.redFlagsFound.length > 0 ||
+            isFollowUpMode ||
+            (userTurns >= 2 && Boolean(conversationIntakeState.chiefComplaint));
+
         finalSystemPrompt += formatIntentForPrompt(intentResult);
-        finalSystemPrompt += formatConversationIntakeStateForPrompt(conversationIntakeState);
-        finalSystemPrompt += formatNextQuestionDecisionForPrompt(nextQuestionDecision);
-        // Phase 5: Inject iterative refinement decision
-        finalSystemPrompt += formatRefinementDecisionForPrompt(refinementDecision);
+        if (isActiveSymptomIntake) {
+            finalSystemPrompt += formatConversationIntakeStateForPrompt(conversationIntakeState);
+            finalSystemPrompt += formatNextQuestionDecisionForPrompt(nextQuestionDecision);
+            // Phase 5: Inject iterative refinement decision
+            finalSystemPrompt += formatRefinementDecisionForPrompt(refinementDecision);
+        }
 
         // ── Follow-up context injection ──────────────────────────────────────
         if (resumeContext && typeof resumeContext === 'object') {
@@ -2340,7 +2614,9 @@ UI HINT OUTPUT SAFETY:
 - For severity, intensity, or pain-level questions, the visible question MUST include "1 to 10" before the JSON. Use: "How severe is it on a scale of 1 to 10?"
 - Never end the visible question at "scale of", "scale from", "between", or another dangling phrase before the ui_hint JSON.`;
 
-        finalSystemPrompt += dynamicStateInjection + uiHintOutputSafetyRules;
+        if (isActiveSymptomIntake) {
+            finalSystemPrompt += dynamicStateInjection + uiHintOutputSafetyRules;
+        }
 
         spans.record('promptBuild', Date.now() - t0Prompt);
         spans.setMeta({ turn: userTurns, model: groqModel, isFinal: isFinalTurn, ragCacheHit: false, intent: intentResult.intent, creditAction });
@@ -2461,7 +2737,8 @@ UI HINT OUTPUT SAFETY:
                 const safeGeminiText = ensureFinalDiagnosisPayload(
                     cleanLlmText(geminiText),
                     isFinalTurn,
-                    conversationIntakeState
+                    conversationIntakeState,
+                    activeSafetyContext
                 );
 
                 return streamTextResponse(safeGeminiText, {
@@ -2659,7 +2936,7 @@ UI HINT OUTPUT SAFETY:
                             body: JSON.stringify({
                                 model: AI_PHASE_CONFIG.models.groqRescue,
                                 messages: [
-                                    { role: 'system', content: languageDirective ? `${SYSTEM_PROMPT}\n\n${languageDirective}` : SYSTEM_PROMPT },
+                                    { role: 'system', content: finalSystemPrompt },
                                     ...processedMessages.slice(-6),
                                 ],
                                 temperature: AI_PHASE_CONFIG.generation.temperature,
@@ -2677,7 +2954,8 @@ UI HINT OUTPUT SAFETY:
                                 const safeRescueText = ensureFinalDiagnosisPayload(
                                     rescueText,
                                     isFinalTurn,
-                                    conversationIntakeState
+                                    conversationIntakeState,
+                                    activeSafetyContext
                                 );
                                 return streamTextResponse(safeRescueText, {
                                     'X-Provider': 'groq-rescue',
@@ -2704,7 +2982,8 @@ UI HINT OUTPUT SAFETY:
             const safeGeminiText = ensureFinalDiagnosisPayload(
                 geminiText,
                 isFinalTurn,
-                conversationIntakeState
+                conversationIntakeState,
+                activeSafetyContext
             );
 
             await logLlmRequest(serviceClient, {
@@ -2750,7 +3029,7 @@ UI HINT OUTPUT SAFETY:
             }
             if (isFinalTurn) {
                 return streamTextResponse(
-                    ensureFinalDiagnosisPayload('', true, conversationIntakeState),
+                    ensureFinalDiagnosisPayload('', true, conversationIntakeState, activeSafetyContext),
                     {
                         'X-Provider': 'groq',
                         'X-Model': groqModel,
@@ -2786,7 +3065,8 @@ UI HINT OUTPUT SAFETY:
         const safeGroqText = ensureFinalDiagnosisPayload(
             groqText,
             isFinalTurn,
-            conversationIntakeState
+            conversationIntakeState,
+            activeSafetyContext
         );
 
         return streamTextResponse(safeGroqText, {

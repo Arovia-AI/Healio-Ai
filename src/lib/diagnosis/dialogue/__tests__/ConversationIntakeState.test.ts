@@ -153,4 +153,27 @@ describe('ConversationIntakeState', () => {
         expect(selectSymptomQuestionSchema('My knee hurts').id).toBe('body_pain');
         expect(selectSymptomQuestionSchema('shoulder pain').id).toBe('body_pain');
     });
+
+    it('marks chief_complaint answered for "i am dizzy" and queues dizziness.duration first', () => {
+        const state = buildConversationIntakeState([
+            { role: 'user', content: 'i am dizzy' },
+        ]);
+
+        expect(state.activeSchemaId).toBe('dizziness');
+        expect(state.answeredFields.has('chief_complaint')).toBe(true);
+        expect(state.collectedData.get('chief_complaint')).toBe('i am dizzy');
+        expect(state.answeredFields.has('dizziness.type')).toBe(false);
+        expect(state.pendingQueue[0].key).toBe('dizziness.duration');
+    });
+
+    it('maps spinning room phrasing to dizziness schema and extracts dizziness.type', () => {
+        const state = buildConversationIntakeState([
+            { role: 'user', content: 'The room spins whenever I turn over in bed.' },
+        ]);
+
+        expect(state.activeSchemaId).toBe('dizziness');
+        expect(state.answeredFields.has('chief_complaint')).toBe(true);
+        expect(state.answeredFields.has('dizziness.type')).toBe(true);
+        expect(state.pendingQueue[0].key).toBe('dizziness.duration');
+    });
 });
