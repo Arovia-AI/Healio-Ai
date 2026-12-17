@@ -323,12 +323,85 @@ function collectVikritiSignals(data: VikritiAssessmentData): { points: DoshaScor
  */
 function calculateVikritiScores(data: VikritiAssessmentData, baseline: DoshaScores): DoshaScores {
     const { points, signalCount } = collectVikritiSignals(data);
+    return combineSignalsWithBaseline(points, signalCount, baseline, data.environment.currentSeason);
+}
+
+export type VikritiSeason = VikritiAssessmentData['environment']['currentSeason'];
+
+export type VikritiSignalEvaluation =
+    | {
+        status: 'insufficient-signals';
+        signalCount: number;
+        minSignals: number;
+        baseline: DoshaScores;
+    }
+    | {
+        status: 'assessed';
+        signalCount: number;
+        /** Rounded percentages (0-100) */
+        scores: DoshaScores;
+        /** 0-100 deviation from Prakriti, same scale as assessVikriti() */
+        imbalanceSeverity: number;
+        primaryDosha: DoshaType;
+    };
+
+/**
+ * Evaluate Vikriti from dosha signal points that were collected elsewhere
+ * (for example the Health Sync check-in). Uses the same baseline, minimum
+ * signal count, seasonal amplification and severity as evaluateVikriti().
+ * @param points Signal points per dosha
+ * @param signalCount How many signals produced those points
+ * @param prakriti The user's Prakriti percentages; 33/33/33 if omitted.
+ * @param season Current season; adds the season's dosha only when assessed.
+ */
+export function evaluateVikritiSignals(
+    points: DoshaScores,
+    signalCount: number,
+    prakriti?: DoshaScores,
+    season?: VikritiSeason
+): VikritiSignalEvaluation {
+    const baseline = normalizeBaseline(prakriti);
+
+    if (signalCount < MIN_VIKRITI_SIGNALS) {
+        return {
+            status: 'insufficient-signals',
+            signalCount,
+            minSignals: MIN_VIKRITI_SIGNALS,
+            baseline: roundScores(baseline)
+        };
+    }
+
+    const exactScores = combineSignalsWithBaseline({ ...points }, signalCount, baseline, season);
+    const scores = roundScores(exactScores);
+    const primaryDosha = (Object.entries(scores) as [DoshaType, number][])
+        .sort(([, a], [, b]) => b - a)[0][0];
+
+    return {
+        status: 'assessed',
+        signalCount,
+        scores,
+        imbalanceSeverity: calculateImbalanceSeverity(exactScores, baseline),
+        primaryDosha
+    };
+}
+
+/**
+ * Add signal points on top of the Prakriti baseline and convert to
+ * percentages (unrounded). Returns the baseline unchanged when there are
+ * fewer than MIN_VIKRITI_SIGNALS signals.
+ */
+function combineSignalsWithBaseline(
+    points: DoshaScores,
+    signalCount: number,
+    baseline: DoshaScores,
+    season?: VikritiSeason
+): DoshaScores {
     if (signalCount < MIN_VIKRITI_SIGNALS) {
         return { ...baseline };
     }
 
     // SEASONAL INFLUENCE (only amplifies an imbalance that signals already show)
-    const seasonalInfluence = RITUCHARYA[data.environment.currentSeason];
+    const seasonalInfluence = season ? RITUCHARYA[season] : undefined;
     if (seasonalInfluence) {
         points[seasonalInfluence.doshaProvocation] += 15;
     }

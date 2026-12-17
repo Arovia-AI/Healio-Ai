@@ -53,6 +53,8 @@ import {
 } from "@/lib/health/healthSyncEngine";
 import { toast } from "sonner";
 import Link from "next/link";
+import { PHASE_CONFIG } from "@/lib/phaseConfig";
+import { VikritiBalanceSection } from "@/components/vikriti/VikritiBalanceSection";
 
 export default function HealthSyncPage() {
     const { user, profile } = useAuth();
@@ -493,6 +495,11 @@ export default function HealthSyncPage() {
                     </Button>
                 </div>
             </div>
+
+            {/* CURRENT BALANCE (VIKRITI) — Phase 2: showDoshaWidgets */}
+            {PHASE_CONFIG.showDoshaWidgets && (
+                <VikritiBalanceSection metrics={m} hasWearable={connectedSources.length > 0} />
+            )}
 
             {/* CLINICAL ANOMALIES & ALERTS SECTION */}
             {state.anomalies.length > 0 && (

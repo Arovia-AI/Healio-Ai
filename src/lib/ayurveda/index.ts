@@ -25,7 +25,10 @@ export {
     MIN_VIKRITI_SIGNALS,
     BALANCED_BASELINE,
     type VikritiAssessmentData,
-    type VikritiEvaluation
+    type VikritiEvaluation,
+    evaluateVikritiSignals,
+    type VikritiSignalEvaluation,
+    type VikritiSeason
 } from './vikriti/vikritiEngine';
 
 // Agni (Digestive Fire)
