@@ -10,14 +10,22 @@ export * from './types';
 // Prakriti (Birth Constitution)
 export {
     assessPrakriti,
-    type PrakritiQuestionnaireData
+    scorePrakritiAnswers,
+    determinePrakritiType,
+    type PrakritiQuestionnaireData,
+    type PrakritiAnswers,
+    type PrakritiQuestionnaireScore
 } from './prakriti/prakritiEngine';
 
 // Vikriti (Current Imbalance)
 export {
     assessVikriti,
+    evaluateVikriti,
     getSeasonalGuidance,
-    type VikritiAssessmentData
+    MIN_VIKRITI_SIGNALS,
+    BALANCED_BASELINE,
+    type VikritiAssessmentData,
+    type VikritiEvaluation
 } from './vikriti/vikritiEngine';
 
 // Agni (Digestive Fire)
