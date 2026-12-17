@@ -156,14 +156,14 @@ export async function searchClinicalCases(
     try {
         // Run vector search + keyword overlap in parallel
         const [vectorResults, keywordResults] = await Promise.allSettled([
-            // 1. Vector similarity via match_clinical_cases RPC
+            // 1. Hybrid Vector + FTS similarity via hybrid_match_clinical_cases RPC (covers NULL embeddings too)
             (async () => {
                 if (!symptomText.trim()) return [];
                 const embedding = await getConditionsEmbedding(symptomText);
-                if (!embedding.length) return [];
 
-                const { data, error } = await supabase.rpc('match_clinical_cases', {
-                    query_embedding:  embedding,
+                const { data, error } = await supabase.rpc('hybrid_match_clinical_cases', {
+                    query_embedding:  embedding.length ? embedding : null,
+                    query_text:       symptomText,
                     match_threshold:  matchThreshold,
                     match_count:      matchCount,
                     filter_age_group: ageGroup || null,

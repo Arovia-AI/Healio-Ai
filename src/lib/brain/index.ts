@@ -121,10 +121,11 @@ type BrainRpcClient = {
     rpc: <T = unknown>(fn: string, params: Record<string, unknown>) => Promise<{ data: T[] | null; error: { message: string } | null }>;
 };
 
-async function fetchBoericke(embedding: number[]): Promise<BrainChunk[]> {
+async function fetchBoericke(embedding: number[] | null, queryText: string): Promise<BrainChunk[]> {
     const supabase = getSupabaseAdmin() as unknown as BrainRpcClient;
-    const { data, error } = await supabase.rpc<{ remedy_name: string; chunk_text: string; similarity: number }>('match_boericke_embeddings', {
-        query_embedding: embedding,
+    const { data, error } = await supabase.rpc<{ remedy_name: string; chunk_text: string; similarity: number }>('hybrid_match_boericke_embeddings', {
+        query_embedding: embedding && embedding.length ? embedding : null,
+        query_text:      queryText,
         match_threshold: BRAIN_CONFIG.thresholds.boericke,
         match_count:     BRAIN_CONFIG.topK.boericke,
     });
@@ -142,10 +143,11 @@ async function fetchBoericke(embedding: number[]): Promise<BrainChunk[]> {
     }));
 }
 
-async function fetchHomeRemedies(embedding: number[]): Promise<BrainChunk[]> {
+async function fetchHomeRemedies(embedding: number[] | null, queryText: string): Promise<BrainChunk[]> {
     const supabase = getSupabaseAdmin() as unknown as BrainRpcClient;
-    const { data, error } = await supabase.rpc<{ remedy_name: string; ailment: string; chunk_text: string; similarity: number }>('match_home_remedy_embeddings', {
-        query_embedding: embedding,
+    const { data, error } = await supabase.rpc<{ remedy_name: string; ailment: string; chunk_text: string; similarity: number }>('hybrid_match_home_remedy_embeddings', {
+        query_embedding: embedding && embedding.length ? embedding : null,
+        query_text:      queryText,
         match_threshold: BRAIN_CONFIG.thresholds.homeRemedy,
         match_count:     BRAIN_CONFIG.topK.homeRemedy,
     });
@@ -163,10 +165,11 @@ async function fetchHomeRemedies(embedding: number[]): Promise<BrainChunk[]> {
     }));
 }
 
-async function fetchAyurvedic(embedding: number[]): Promise<BrainChunk[]> {
+async function fetchAyurvedic(embedding: number[] | null, queryText: string): Promise<BrainChunk[]> {
     const supabase = getSupabaseAdmin() as unknown as BrainRpcClient;
-    const { data, error } = await supabase.rpc<{ source: string; book: string; section: string; page: number; text: string; similarity: number }>('search_ayurvedic_knowledge', {
-        query_embedding: embedding,
+    const { data, error } = await supabase.rpc<{ source: string; book: string; section: string; page: number; text: string; similarity: number }>('hybrid_search_ayurvedic_knowledge', {
+        query_embedding: embedding && embedding.length ? embedding : null,
+        query_text:      queryText,
         match_threshold: BRAIN_CONFIG.thresholds.ayurvedic,
         match_count:     BRAIN_CONFIG.topK.ayurvedic,
     });
@@ -244,27 +247,19 @@ export async function queryBrain(
     // 1. Enrich query with patient context
     const enrichedQuery = buildEnrichedQuery(userMessage, profile);
 
-    // 2. Generate Jina embedding ONCE — fan out to all tables with same vector
-    const embedding = await getJinaEmbedding(enrichedQuery || userMessage);
-
-    if (!embedding.length) {
-        console.warn('[brain] Jina embedding failed — returning empty result.');
-        return {
-            chunks:          [],
-            serialised:      '',
-            hasSafetyFlags:  false,
-            sourcesSummary:  [],
-            queryUsed:       enrichedQuery,
-            totalChunks:     0,
-            latencyMs:       Date.now() - t0,
-        };
+    // 2. Generate Jina embedding ONCE — fan out with hybrid vector + Postgres FTS fallback
+    const queryText = enrichedQuery || userMessage;
+    const embedding = await getJinaEmbedding(queryText);
+    const activeEmbedding = embedding.length ? embedding : null;
+    if (!activeEmbedding) {
+        console.warn('[brain] Jina embedding unavailable — running Postgres GIN FTS retrieval.');
     }
 
-    // 3. Fan out to all 3 tables in PARALLEL
+    // 3. Fan out to all 3 tables in PARALLEL (Hybrid RRF or FTS-only if embedding unavailable)
     const [boerickeChunks, homeChunks, ayurvedicChunks] = await Promise.all([
-        fetchBoericke(embedding),
-        fetchHomeRemedies(embedding),
-        fetchAyurvedic(embedding),
+        fetchBoericke(activeEmbedding, queryText),
+        fetchHomeRemedies(activeEmbedding, queryText),
+        fetchAyurvedic(activeEmbedding, queryText),
     ]);
 
     // 4. Merge all results, deduplicate, cap at maxTotal

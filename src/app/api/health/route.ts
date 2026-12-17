@@ -25,10 +25,9 @@ export async function GET(req: NextRequest) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const db = getSupabaseAdmin() as any;
 
-        // Zero-vector probes — match_threshold=0.99 returns zero rows
-        // but forces the index pages into Postgres buffer cache.
-        const zero768  = new Array(768).fill(0);
-        const zero3072 = new Array(3072).fill(0);
+        // Zero-vector probe — match_threshold=0.99 returns zero rows
+        // while warming all 768-dim HNSW index pages in Postgres buffer cache.
+        const zero768 = new Array(768).fill(0);
 
         await Promise.allSettled([
             db.rpc('match_boericke_embeddings', {
@@ -42,7 +41,7 @@ export async function GET(req: NextRequest) {
                 match_count: 1,
             }),
             db.rpc('match_home_remedy_embeddings', {
-                query_embedding: zero3072,
+                query_embedding: zero768,
                 match_threshold: 0.99,
                 match_count: 1,
             }),

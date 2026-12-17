@@ -110,9 +110,11 @@ export async function getJinaEmbedding(text: string): Promise<number[]> {
                     input: [text],
                     dimensions: JINA_DIMS,
                 }),
+                signal: AbortSignal.timeout(4500),
             });
 
-            if (response.status === 403) {
+            if (response.status === 401 || response.status === 402 || response.status === 403) {
+                console.warn(`[jina] Key ...${apiKey.slice(-8)} unusable (HTTP ${response.status}) — evicting from pool.`);
                 evictJinaKey(apiKey);
                 continue; // try next key immediately
             }
