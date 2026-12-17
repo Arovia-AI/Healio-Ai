@@ -9,6 +9,12 @@ export type AroviaIntent =
     | 'ambiguous'
     | 'out_of_scope';
 
+export type AroviaTurnCreditAction =
+    | 'none'
+    | 'standard_chat'
+    | 'rag_query'
+    | 'lab_report_analysis';
+
 export interface AroviaIntentResult {
     intent: AroviaIntent;
     confidence: number;
@@ -223,14 +229,55 @@ export function formatIntentForPrompt(intent: AroviaIntentResult): string {
     ].join('\n');
 }
 
+export function filterClinicalUserMessages(
+    messages: Array<{ role?: string; content?: string }>
+): string[] {
+    const userMessages = messages.filter((m) => m.role === 'user');
+    return userMessages
+        .filter((msg, index) => {
+            const content = (msg.content ?? '').trim();
+            if (!content) return false;
+            const classified = classifyAroviaIntent(content);
+            if (classified.intent === 'out_of_scope') return false;
+            // Only treat greetings/vague openers ("hi", "help") as non-clinical on Turn 1;
+            // subsequent short replies ("yes", "no", "5/10") may be valid clinical intake answers.
+            if (index === 0 && shouldClarifyTurnOneIntent(content, classified)) return false;
+            return true;
+        })
+        .map((msg) => (msg.content ?? '').trim());
+}
+
+export function countClinicalUserTurns(
+    messages: Array<{ role?: string; content?: string }>
+): number {
+    return filterClinicalUserMessages(messages).length;
+}
+
+export function shouldOpenRagGate(
+    intent: AroviaIntentResult,
+    clinicalUserTurns: number
+): boolean {
+    if (intent.intent === 'out_of_scope') return false;
+    return (
+        clinicalUserTurns >= 2 ||
+        intent.intent === 'medication_query' ||
+        intent.intent === 'lab_result_query'
+    );
+}
+
 export function creditActionForTurn(
     intent: AroviaIntentResult,
-    userTurns: number,
+    clinicalUserTurns: number,
     isFinalTurn: boolean,
     ragWillBeFetched: boolean
-): string {
+): AroviaTurnCreditAction {
+    if (intent.intent === 'out_of_scope') return 'none';
     if (intent.intent === 'lab_result_query') return 'lab_report_analysis';
-    if (isFinalTurn || (ragWillBeFetched && userTurns >= 2) || (ragWillBeFetched && intent.intent === 'medication_query')) {
+    if (
+        isFinalTurn ||
+        (ragWillBeFetched && clinicalUserTurns >= 2) ||
+        (ragWillBeFetched && intent.intent === 'medication_query')
+    ) {
         return 'rag_query';
     }
     return 'standard_chat';

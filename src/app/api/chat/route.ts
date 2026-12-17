@@ -12,6 +12,9 @@ import {
     getTurnOneClarificationMessage,
     formatIntentForPrompt,
     creditActionForTurn,
+    countClinicalUserTurns,
+    filterClinicalUserMessages,
+    shouldOpenRagGate,
 } from '@/lib/chat/intentClassifier';
 import {
     buildConversationIntakeState,
@@ -799,6 +802,10 @@ function buildPatientProfileContext(userMeta: Record<string, any>): string {
 
 // ── Extract symptom summary from conversation for RAG ─────────────────────────
 function extractSymptomSummary(messages: { role: string; content: string }[]): string {
+    const clinicalTexts = filterClinicalUserMessages(messages);
+    if (clinicalTexts.length > 0) {
+        return clinicalTexts.join(' ').slice(0, 500);
+    }
     return messages.filter(m => m.role === 'user').map(m => m.content).join(' ').slice(0, 500);
 }
 
@@ -950,6 +957,48 @@ function formatDiagnosticPreferencesForPrompt(preferences: DiagnosticPreferences
         'These user preferences override generic final-output remedy population rules unless emergency escalation requires otherwise.',
         '=== END USER DIAGNOSTIC DISPLAY PREFERENCES ===',
     ].join('\n');
+}
+
+async function checkAndIncrementChatUsage(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    serviceClient: any,
+    userId: string
+): Promise<Response | null> {
+    try {
+        const { data: usage, error: usageError } = await serviceClient.rpc('increment_chat_count', {
+            p_user_id: userId,
+        }) as { data: Record<string, unknown> | null; error: { message: string } | null };
+
+        if (!usageError && usage && usage.allowed === false) {
+            const code = (usage.code as string) || 'USAGE_LIMIT';
+            const errorMessages: Record<string, string> = {
+                COOLDOWN: 'Please wait before starting another consultation',
+                DAILY_LIMIT: 'Daily consultation limit reached',
+                MONTHLY_LIMIT: 'Monthly consultation limit reached',
+            };
+            return new Response(JSON.stringify({
+                error: errorMessages[code] || 'Usage limit reached',
+                code,
+                current_count: usage.current_count ?? usage.daily_count,
+                limit: usage.limit ?? usage.daily_limit,
+                daily_count: usage.daily_count,
+                daily_limit: usage.daily_limit,
+                cooldown_remaining: usage.cooldown_remaining,
+                credits_balance: usage.credits_balance ?? 0,
+                plan: usage.plan,
+                resets_at: usage.resets_at,
+            }), {
+                status: 429,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+        if (usageError) {
+            console.warn('[chat/route] Usage check returned error:', usageError.message);
+        }
+    } catch (error) {
+        console.warn('[chat/route] Usage check skipped:', error);
+    }
+    return null;
 }
 
 async function reserveCreditsBeforeAi(
@@ -2014,10 +2063,8 @@ export async function POST(req: NextRequest) {
         const serviceClient = getSupabaseAdmin() as any; // singleton
 
         const t0Db = Date.now();
-        const [usageResult, personaResult, historyResult, userProfileResult, safetyFactsResult] = await Promise.allSettled([
-            // 1. Usage check
-            serviceClient.rpc('increment_chat_count', { p_user_id: userId }),
-            // 2. Persona fetch (skip if no personaId)
+        const [personaResult, historyResult, userProfileResult, safetyFactsResult] = await Promise.allSettled([
+            // 1. Persona fetch (skip if no personaId)
             personaId
                 ? serviceClient
                     .from('personas')
@@ -2026,16 +2073,16 @@ export async function POST(req: NextRequest) {
                     .eq('user_id', userId)
                     .single()
                 : Promise.resolve(null),
-            // 3. Past consultation history (last 10, most recent first)
+            // 2. Past consultation history (last 10, most recent first)
             serviceClient
                 .from('consultations')
                 .select('created_at, diagnosis, symptoms, confidence')
                 .eq('user_id', userId)
                 .order('created_at', { ascending: false })
                 .limit(10),
-            // 4. Full user profile (medical_profile from verified Auth user record)
+            // 3. Full user profile (medical_profile from verified Auth user record)
             serviceClient.auth.admin.getUserById(userId),
-            // 5. Verified immutable/safety medical facts from longitudinal memory
+            // 4. Verified immutable/safety medical facts from longitudinal memory
             personaId
                 ? Promise.resolve([] as MedicalFact[])
                 : getExactSafetyFacts(userId).catch(() => [] as MedicalFact[]),
@@ -2044,39 +2091,6 @@ export async function POST(req: NextRequest) {
         const dbMs = Date.now() - t0Db;
         logLatency('dbFetch', dbMs);
         spans.record('dbFetch', dbMs);
-
-        // Handle usage gate result (supports monthly, daily, cooldown limits + credit fallback)
-        if (usageResult.status === 'fulfilled') {
-            const { data: usage, error: usageError } = usageResult.value as { data: Record<string, unknown> | null; error: { message: string } | null };
-            if (!usageError && usage && usage.allowed === false) {
-                const code = (usage.code as string) || 'USAGE_LIMIT';
-                const errorMessages: Record<string, string> = {
-                    COOLDOWN: 'Please wait before starting another consultation',
-                    DAILY_LIMIT: 'Daily consultation limit reached',
-                    MONTHLY_LIMIT: 'Monthly consultation limit reached',
-                };
-                return new Response(JSON.stringify({
-                    error: errorMessages[code] || 'Usage limit reached',
-                    code,
-                    current_count: usage.current_count ?? usage.daily_count,
-                    limit: usage.limit ?? usage.daily_limit,
-                    daily_count: usage.daily_count,
-                    daily_limit: usage.daily_limit,
-                    cooldown_remaining: usage.cooldown_remaining,
-                    credits_balance: usage.credits_balance ?? 0,
-                    plan: usage.plan,
-                    resets_at: usage.resets_at,
-                }), {
-                    status: 429,
-                    headers: { 'Content-Type': 'application/json' },
-                });
-            }
-            if (usageError) {
-                console.warn('[chat/route] Usage check returned error:', usageError.message);
-            }
-        } else {
-            console.warn('[chat/route] Usage check skipped:', usageResult.reason);
-        }
 
         // Handle persona result (family member override) & resolved active safety profile
         let personaContext = '';
@@ -2226,7 +2240,8 @@ export async function POST(req: NextRequest) {
         // PHASE B (turns 3-5): Q&A + Boericke/Ayurvedic RAG, 8B model, 350 tokens → ~500-800ms
         // PHASE C (turn 6+ or explicit diagnosis request): Full RAG + home
         //         remedies + 70B model + 2000 tokens → rich, detailed final answer
-        const userTurns = totalUserTurns;
+        const clinicalUserTurns = countClinicalUserTurns(messages);
+        const userTurns = clinicalUserTurns;
         const isFollowUpMode = Boolean(resumeContext && typeof resumeContext === 'object');
         const lastUserMsg = (processedMessages as { role: string; content: string }[])
             .filter(m => m.role === 'user')
@@ -2246,7 +2261,7 @@ export async function POST(req: NextRequest) {
 
         const intentResult = classifyAroviaIntent(lastUserMsg);
 
-        if (userTurns === 1 && !isFollowUpMode && shouldClarifyTurnOneIntent(lastUserMsg, intentResult)) {
+        if (totalUserTurns === 1 && !isFollowUpMode && shouldClarifyTurnOneIntent(lastUserMsg, intentResult)) {
             return streamTextResponse(
                 getTurnOneClarificationMessage(lastUserMsg),
                 {
@@ -2255,6 +2270,8 @@ export async function POST(req: NextRequest) {
                 }
             );
         }
+
+        const isOffTopicTurn = intentResult.intent === 'out_of_scope';
 
         // Detect user language programmatically — prompt-level rules are too weak for 8B models
         const detectedLang = detectUserLanguage(lastUserMsg);
@@ -2291,21 +2308,23 @@ export async function POST(req: NextRequest) {
             conversationIntakeState.coverageScore === 100 ||
             answeredDiagnosticFields >= 5;
 
-        const turnLimitReached = totalUserTurns >= 7;
+        const turnLimitReached = !isOffTopicTurn && clinicalUserTurns >= 7;
         const naturalCompletion =
             nextQuestionDecision.type === 'summarize' ||
             conversationIntakeState.phaseStatus === 'summary' ||
             phase5Finalize;
-        const userRequestedEarly = asksForDiagnosis && totalUserTurns >= 4;
+        const userRequestedEarly = !isOffTopicTurn && asksForDiagnosis && clinicalUserTurns >= 4;
         const explicitEarlyWithData =
+            !isOffTopicTurn &&
             asksForDiagnosis &&
             asksForEarlyAssessment &&
-            totalUserTurns >= 3 &&
+            clinicalUserTurns >= 3 &&
             answeredDiagnosticFields >= 3;
 
         const isFinalTurn =
-            (hasMinimumFinalIntake && (turnLimitReached || naturalCompletion || userRequestedEarly)) ||
-            explicitEarlyWithData;
+            !isOffTopicTurn &&
+            ((hasMinimumFinalIntake && (turnLimitReached || naturalCompletion || userRequestedEarly)) ||
+                explicitEarlyWithData);
 
         // Ensure state aligns if we force final turn
         if (isFinalTurn) {
@@ -2324,21 +2343,19 @@ export async function POST(req: NextRequest) {
 
         // Model + token budget per phase
         const needsBalancedModel =
-            isFinalTurn ||
-            intentResult.intent === 'medication_query' ||
-            intentResult.intent === 'lab_result_query' ||
-            (intentResult.intent === 'symptom_query' && userTurns >= 3);
+            !isOffTopicTurn &&
+            (isFinalTurn ||
+                intentResult.intent === 'medication_query' ||
+                intentResult.intent === 'lab_result_query' ||
+                (intentResult.intent === 'symptom_query' && userTurns >= 3));
 
         const groqModel = needsBalancedModel
             ? AI_PHASE_CONFIG.models.groq        // gpt-oss-120b — rich diagnosis (~1.5s)
             : AI_PHASE_CONFIG.models.groqFast;   // qwen3.8-27b — fast Q&A (~900ms)
 
-        const maxTokensForTurn = isFinalTurn ? 4096 : 1500;
+        const maxTokensForTurn = isFinalTurn ? 4096 : isOffTopicTurn ? 300 : 1500;
 
-        const ragGateOpen =
-            userTurns >= 2 ||
-            intentResult.intent === 'medication_query' ||
-            intentResult.intent === 'lab_result_query';
+        const ragGateOpen = shouldOpenRagGate(intentResult, userTurns);
         const ragWillBeFetched = ragGateOpen && (
             isFinalTurn ||
             intentResult.intent === 'medication_query' ||
@@ -2349,10 +2366,15 @@ export async function POST(req: NextRequest) {
             /diagnos|remedy|treatment|suggest|recommend|medicine|herb|what (is|should|do)|cure|relief|prescri/i
                 .test(lastUserMsg)
         );
-        const creditAction = creditActionForTurn(intentResult, userTurns, isFinalTurn, ragWillBeFetched) as AroviaCreditAction;
-        const creditReserve = await reserveCreditsBeforeAi(userId, creditAction);
-        if (creditReserve.response) return creditReserve.response;
-        reservationId = creditReserve.reservationId;
+        const creditAction = creditActionForTurn(intentResult, userTurns, isFinalTurn, ragWillBeFetched);
+        if (creditAction !== 'none') {
+            const usageLimitResponse = await checkAndIncrementChatUsage(serviceClient, userId);
+            if (usageLimitResponse) return usageLimitResponse;
+
+            const creditReserve = await reserveCreditsBeforeAi(userId, creditAction as AroviaCreditAction);
+            if (creditReserve.response) return creditReserve.response;
+            reservationId = creditReserve.reservationId;
+        }
 
         // ── RAG gating ──────────────────────────────────────────────────────
         let ragContext = '';
@@ -2493,8 +2515,8 @@ ${SYSTEM_PROMPT}`
             finalSystemPrompt += buildConfidenceTiersPrompt();
         }
 
-        // §6.3 Context-specific disclaimer (appended every turn)
-        {
+        // §6.3 Context-specific disclaimer (appended every in-scope turn)
+        if (!isOffTopicTurn) {
             const _disclaimerType = inferDisclaimerType(intentResult.intent, lastUserMsg, _p1Age);
             finalSystemPrompt += buildContextualDisclaimer(_disclaimerType);
         }
@@ -2536,10 +2558,11 @@ Keep it helpful and do not perform any automated database write yourself.
         }
 
         const isActiveSymptomIntake =
-            intentResult.intent === 'symptom_query' ||
-            conversationIntakeState.redFlagsFound.length > 0 ||
-            isFollowUpMode ||
-            (userTurns >= 2 && Boolean(conversationIntakeState.chiefComplaint));
+            !isOffTopicTurn &&
+            (intentResult.intent === 'symptom_query' ||
+                conversationIntakeState.redFlagsFound.length > 0 ||
+                isFollowUpMode ||
+                (userTurns >= 2 && Boolean(conversationIntakeState.chiefComplaint)));
 
         finalSystemPrompt += formatIntentForPrompt(intentResult);
         if (isActiveSymptomIntake) {
