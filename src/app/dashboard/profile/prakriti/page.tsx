@@ -3,7 +3,8 @@
 import { useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, Leaf, Loader2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Leaf, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { PrakritiQuestionCard } from "@/components/prakriti/PrakritiQuestionCard";
@@ -145,6 +146,34 @@ export default function RefinePrakritiPage() {
                     onAnswer={saveAnswer}
                 />
             ))}
+
+            {/* Pinned to the bottom of the screen so the save state is visible wherever you are answering */}
+            {isSignedIn && (
+                <div className="sticky bottom-4 z-10">
+                    <div className="flex flex-col gap-3 rounded-xl border border-teal-100 bg-white/95 p-3 shadow-lg backdrop-blur sm:flex-row sm:items-center sm:justify-between">
+                        <p className="text-sm text-slate-600" aria-live="polite">
+                            {status === "saving" && (<><Loader2 className="mr-1 inline h-4 w-4 animate-spin text-teal-600" />Saving…</>)}
+                            {status === "saved" && (<><Check className="mr-1 inline h-4 w-4 text-teal-600" />Saved</>)}
+                            {status === "error" && <span className="text-red-600">Not saved, please try that answer again</span>}
+                            {status === "idle" && "Answers save automatically"}
+                            <span className="text-slate-400"> · {answeredCount} of {PRAKRITI_QUESTIONS_TOTAL} answered</span>
+                        </p>
+                        <Button
+                            asChild={answeredCount > 0}
+                            disabled={answeredCount === 0}
+                            className="min-h-11 bg-teal-600 text-white hover:bg-teal-700"
+                        >
+                            {answeredCount > 0 ? (
+                                <Link href="/dashboard/profile">
+                                    See my result <ArrowRight className="ml-1 h-4 w-4" />
+                                </Link>
+                            ) : (
+                                <span>See my result</span>
+                            )}
+                        </Button>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

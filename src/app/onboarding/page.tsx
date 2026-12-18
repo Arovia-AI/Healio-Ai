@@ -21,7 +21,7 @@ import { toast } from "sonner";
 import { PHASE_CONFIG } from "@/lib/phaseConfig";
 import { ONBOARDING_PRAKRITI_QUESTIONS } from "@/lib/ayurveda/prakriti/onboardingQuestions";
 import type { PrakritiAnswers } from "@/lib/ayurveda/prakriti/prakritiEngine";
-import { buildAyurvedicProfile } from "@/lib/ayurveda/prakriti/ayurvedicProfile";
+import { buildAyurvedicProfile, mergePrakritiAnswers, parseAyurvedicProfile } from "@/lib/ayurveda/prakriti/ayurvedicProfile";
 import { PrakritiQuestionCard } from "@/components/prakriti/PrakritiQuestionCard";
 
 // ─── Medicine Types ───────────────────────────────────────────────────────────
@@ -366,6 +366,11 @@ export default function OnboardingWizard() {
     const progress = (step / totalSteps) * 100;
     const router = useRouter();
     const { user, loading } = useAuth();
+    // Saved Prakriti answers plus the ones given in this session (new answers win)
+    const allNatureAnswers = mergePrakritiAnswers(
+        parseAyurvedicProfile(user?.user_metadata?.ayurvedic_profile),
+        natureAnswers,
+    );
 
     const handleNext = () => {
         if (step < totalSteps) setStep(step + 1);
@@ -457,8 +462,9 @@ export default function OnboardingWizard() {
             wellness_goal: data.wellnessGoal,
         };
 
-        // Prakriti result, only if "Your nature" was shown and at least one question answered
-        const ayurvedic_profile = SHOW_PRAKRITI_STEP ? buildAyurvedicProfile(natureAnswers) : null;
+        // Prakriti result, only if "Your nature" was shown and at least one question answered.
+        // Merged with answers already saved (e.g. from the Refine page) so redoing onboarding never erases them.
+        const ayurvedic_profile = SHOW_PRAKRITI_STEP ? buildAyurvedicProfile(allNatureAnswers) : null;
         if (ayurvedic_profile) {
             Object.assign(profileData, { ayurvedic_profile });
         }
@@ -496,7 +502,7 @@ export default function OnboardingWizard() {
 
     const { icon: StepIcon, title: stepTitle, desc: stepDesc } = STEPS[step - 1];
     const natureQuestion = ONBOARDING_PRAKRITI_QUESTIONS[natureIndex];
-    const natureAnsweredCount = Object.keys(natureAnswers).length;
+    const natureAnsweredCount = ONBOARDING_PRAKRITI_QUESTIONS.filter((q) => allNatureAnswers[q.id] !== undefined).length;
 
     return (
         <div className="min-h-screen bg-gradient-to-b from-slate-50 to-white flex flex-col items-center p-4 pt-8 pb-10">
@@ -941,7 +947,7 @@ export default function OnboardingWizard() {
                                         <PrakritiQuestionCard
                                             key={natureQuestion.id}
                                             question={natureQuestion}
-                                            selectedIndex={natureAnswers[natureQuestion.id]}
+                                            selectedIndex={allNatureAnswers[natureQuestion.id]}
                                             onSelect={(i) => answerNature(natureQuestion.id, i)}
                                         />
 

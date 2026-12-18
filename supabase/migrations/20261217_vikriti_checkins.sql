@@ -89,3 +89,7 @@ CREATE POLICY "Users can insert own vikriti check-ins"
 -- broader policy is added later. Account deletion still removes rows via
 -- ON DELETE CASCADE.
 REVOKE UPDATE, DELETE ON public.vikriti_checkins FROM anon, authenticated;
+
+-- Policies only filter rows; signed-in users also need the table privileges
+-- themselves, or every read fails with "permission denied" (42501).
+GRANT SELECT, INSERT ON public.vikriti_checkins TO authenticated;
