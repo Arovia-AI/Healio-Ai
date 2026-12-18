@@ -10,6 +10,9 @@ import { EmailSchema, SignupSchema } from '@/lib/validation/schemas';
 
 export type AuthMode = 'login' | 'signup' | 'forgot';
 
+const AUTH_INPUT_CLASS =
+    'w-full px-3 py-2 bg-[#F7F6F2] border border-[#DAD7CF] rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F6E56]/20 focus:border-[#0F6E56] transition-all text-sm text-[#1A1A2E]';
+
 interface AuthCardProps {
     initialMode?: AuthMode;
 }
@@ -266,29 +269,29 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                 : 'Sign in to your Arovia.AI account';
 
     return (
-        <div className="min-h-screen flex flex-col items-center justify-center bg-[#F7F6F2] py-10 px-4 overflow-y-auto">
-            <div className="w-full max-w-sm bg-white rounded-2xl shadow-lg shadow-[#1A1A2E]/8 p-8 border border-[#DAD7CF]">
-                <div className="flex flex-col items-center text-center mb-6">
-                    <div className="mb-4">
-                        <AroviaLogo variant="icon" size={64} priority className="mx-auto" />
+        <div className="min-h-[100dvh] flex flex-col items-center justify-center bg-[#F7F6F2] py-3 sm:py-4 px-4 overflow-y-auto">
+            <div className="w-full max-w-sm bg-white rounded-2xl shadow-lg shadow-[#1A1A2E]/8 p-5 sm:p-6 border border-[#DAD7CF]">
+                <div className="flex flex-col items-center text-center mb-4">
+                    <div className="mb-2">
+                        <AroviaLogo variant="icon" size={40} priority className="mx-auto" />
                     </div>
                     <h1
                         style={{ fontFamily: 'var(--font-dm-serif), serif', fontWeight: 400 }}
-                        className="text-2xl text-[#1A1A2E] tracking-tight"
+                        className="text-xl sm:text-2xl text-[#1A1A2E] tracking-tight"
                     >
                         {heading}
                     </h1>
-                    <p className="text-[#6B6B6B] mt-1.5 text-sm">{subtitle}</p>
+                    <p className="text-[#6B6B6B] mt-0.5 text-xs sm:text-sm">{subtitle}</p>
                 </div>
 
                 {mode !== 'forgot' && (
-                    <div className="grid grid-cols-2 gap-1 p-1 bg-[#F7F6F2] rounded-xl border border-[#DAD7CF] mb-6" role="tablist">
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-[#F7F6F2] rounded-xl border border-[#DAD7CF] mb-4" role="tablist">
                         <button
                             type="button"
                             role="tab"
                             aria-selected={mode === 'login'}
                             onClick={() => switchMode('login')}
-                            className={`py-2 text-xs font-semibold rounded-lg transition-all ${
+                            className={`py-1.5 text-xs font-semibold rounded-lg transition-all ${
                                 mode === 'login'
                                     ? 'bg-white text-[#1A1A2E] shadow-sm'
                                     : 'text-[#6B6B6B] hover:text-[#1A1A2E]'
@@ -301,7 +304,7 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                             role="tab"
                             aria-selected={mode === 'signup'}
                             onClick={() => switchMode('signup')}
-                            className={`py-2 text-xs font-semibold rounded-lg transition-all ${
+                            className={`py-1.5 text-xs font-semibold rounded-lg transition-all ${
                                 mode === 'signup'
                                     ? 'bg-white text-[#1A1A2E] shadow-sm'
                                     : 'text-[#6B6B6B] hover:text-[#1A1A2E]'
@@ -352,9 +355,9 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                 )}
 
                 {mode === 'login' && (
-                    <form onSubmit={handleLogin} className="space-y-4">
-                        <div className="space-y-1.5">
-                            <label htmlFor="email" className="block text-sm font-medium text-slate-700">
+                    <form onSubmit={handleLogin} className="space-y-3">
+                        <div className="space-y-1">
+                            <label htmlFor="email" className="block text-xs font-medium text-slate-700">
                                 Email
                             </label>
                             <input
@@ -365,13 +368,13 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                                 placeholder="name@example.com"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
-                                className="w-full px-3 py-2.5 bg-[#F7F6F2] border border-[#DAD7CF] rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F6E56]/20 focus:border-[#0F6E56] transition-all text-sm text-[#1A1A2E] placeholder:text-[#9CA3AF]"
+                                className={`${AUTH_INPUT_CLASS} placeholder:text-[#9CA3AF]`}
                             />
                         </div>
 
-                        <div className="space-y-1.5">
+                        <div className="space-y-1">
                             <div className="flex items-center justify-between">
-                                <label htmlFor="password" className="block text-sm font-medium text-[#555555]">
+                                <label htmlFor="password" className="block text-xs font-medium text-[#555555]">
                                     Password
                                 </label>
                                 <button
@@ -390,7 +393,7 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                                     autoComplete="current-password"
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
-                                    className="w-full px-3 py-2.5 pr-14 bg-[#F7F6F2] border border-[#DAD7CF] rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F6E56]/20 focus:border-[#0F6E56] transition-all text-sm text-[#1A1A2E]"
+                                    className={`${AUTH_INPUT_CLASS} pr-14`}
                                 />
                                 <button
                                     type="button"
@@ -405,7 +408,7 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                         <button
                             type="submit"
                             disabled={loading}
-                            className="w-full py-3 bg-[#1A1A2E] text-white rounded-full text-sm font-semibold hover:bg-[#0F6E56] disabled:opacity-50 disabled:cursor-not-allowed transition-colors active:opacity-90 mt-2"
+                            className="w-full py-2.5 bg-[#1A1A2E] text-white rounded-full text-sm font-semibold hover:bg-[#0F6E56] disabled:opacity-50 disabled:cursor-not-allowed transition-colors active:opacity-90 mt-1"
                         >
                             {loading ? 'Signing in...' : 'Login'}
                         </button>
@@ -413,9 +416,9 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                 )}
 
                 {mode === 'signup' && !pendingConfirmationEmail && (
-                    <form onSubmit={handleSignup} className="space-y-4">
-                        <div className="space-y-1.5">
-                            <label htmlFor="fullName" className="block text-sm font-medium text-slate-700">
+                    <form onSubmit={handleSignup} className="space-y-2.5">
+                        <div className="space-y-1">
+                            <label htmlFor="fullName" className="block text-xs font-medium text-slate-700">
                                 Full Name
                             </label>
                             <input
@@ -425,12 +428,12 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                                 placeholder="Your full name"
                                 value={fullName}
                                 onChange={(e) => setFullName(e.target.value)}
-                                className="w-full px-3 py-2.5 bg-[#F7F6F2] border border-[#DAD7CF] rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F6E56]/20 focus:border-[#0F6E56] transition-all text-sm text-[#1A1A2E] placeholder:text-[#9CA3AF]"
+                                className={`${AUTH_INPUT_CLASS} placeholder:text-[#9CA3AF]`}
                             />
                         </div>
 
-                        <div className="space-y-1.5">
-                            <label htmlFor="signup-email" className="block text-sm font-medium text-slate-700">
+                        <div className="space-y-1">
+                            <label htmlFor="signup-email" className="block text-xs font-medium text-slate-700">
                                 Email
                             </label>
                             <input
@@ -441,12 +444,12 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                                 placeholder="name@example.com"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
-                                className="w-full px-3 py-2.5 bg-[#F7F6F2] border border-[#DAD7CF] rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F6E56]/20 focus:border-[#0F6E56] transition-all text-sm text-[#1A1A2E] placeholder:text-[#9CA3AF]"
+                                className={`${AUTH_INPUT_CLASS} placeholder:text-[#9CA3AF]`}
                             />
                         </div>
 
-                        <div className="space-y-1.5">
-                            <label htmlFor="signup-password" className="block text-sm font-medium text-slate-700">
+                        <div className="space-y-1">
+                            <label htmlFor="signup-password" className="block text-xs font-medium text-slate-700">
                                 Password
                             </label>
                             <div className="relative">
@@ -457,7 +460,7 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                                     autoComplete="new-password"
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
-                                    className="w-full px-3 py-2.5 pr-14 bg-[#F7F6F2] border border-[#DAD7CF] rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F6E56]/20 focus:border-[#0F6E56] transition-all text-sm text-[#1A1A2E]"
+                                    className={`${AUTH_INPUT_CLASS} pr-14`}
                                 />
                                 <button
                                     type="button"
@@ -472,8 +475,8 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                             </p>
                         </div>
 
-                        <div className="space-y-1.5">
-                            <label htmlFor="confirmPassword" className="block text-sm font-medium text-slate-700">
+                        <div className="space-y-1">
+                            <label htmlFor="confirmPassword" className="block text-xs font-medium text-slate-700">
                                 Confirm Password
                             </label>
                             <input
@@ -483,14 +486,14 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                                 autoComplete="new-password"
                                 value={confirmPassword}
                                 onChange={(e) => setConfirmPassword(e.target.value)}
-                                className="w-full px-3 py-2.5 bg-[#F7F6F2] border border-[#DAD7CF] rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F6E56]/20 focus:border-[#0F6E56] transition-all text-sm text-[#1A1A2E]"
+                                className={AUTH_INPUT_CLASS}
                             />
                         </div>
 
                         <button
                             type="submit"
                             disabled={loading}
-                            className="w-full py-3 bg-[#1A1A2E] text-white rounded-full text-sm font-semibold hover:bg-[#0F6E56] disabled:opacity-50 disabled:cursor-not-allowed transition-colors active:opacity-90 mt-2"
+                            className="w-full py-2.5 bg-[#1A1A2E] text-white rounded-full text-sm font-semibold hover:bg-[#0F6E56] disabled:opacity-50 disabled:cursor-not-allowed transition-colors active:opacity-90 mt-1"
                         >
                             {loading ? 'Creating account...' : 'Create Account'}
                         </button>
@@ -498,9 +501,9 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                 )}
 
                 {mode === 'forgot' && (
-                    <form onSubmit={handleForgotPassword} className="space-y-4">
-                        <div className="space-y-1.5">
-                            <label htmlFor="forgot-email" className="block text-sm font-medium text-slate-700">
+                    <form onSubmit={handleForgotPassword} className="space-y-3">
+                        <div className="space-y-1">
+                            <label htmlFor="forgot-email" className="block text-xs font-medium text-slate-700">
                                 Email
                             </label>
                             <input
@@ -511,14 +514,14 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                                 placeholder="name@example.com"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
-                                className="w-full px-3 py-2.5 bg-[#F7F6F2] border border-[#DAD7CF] rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F6E56]/20 focus:border-[#0F6E56] transition-all text-sm text-[#1A1A2E] placeholder:text-[#9CA3AF]"
+                                className={`${AUTH_INPUT_CLASS} placeholder:text-[#9CA3AF]`}
                             />
                         </div>
 
                         <button
                             type="submit"
                             disabled={loading}
-                            className="w-full py-3 bg-[#1A1A2E] text-white rounded-full text-sm font-semibold hover:bg-[#0F6E56] disabled:opacity-50 disabled:cursor-not-allowed transition-colors active:opacity-90"
+                            className="w-full py-2.5 bg-[#1A1A2E] text-white rounded-full text-sm font-semibold hover:bg-[#0F6E56] disabled:opacity-50 disabled:cursor-not-allowed transition-colors active:opacity-90"
                         >
                             {loading ? 'Sending reset link...' : 'Send Reset Link'}
                         </button>
@@ -535,7 +538,7 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
 
                 {mode !== 'forgot' && (
                     <>
-                        <div className="relative my-6">
+                        <div className="relative my-3.5">
                             <div className="absolute inset-0 flex items-center">
                                 <div className="w-full border-t border-slate-200"></div>
                             </div>
@@ -550,7 +553,7 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                             onClick={handleGoogleAuth}
                             type="button"
                             disabled={googleLoading}
-                            className="w-full flex items-center justify-center gap-3 py-2.5 border border-slate-200 rounded-lg hover:bg-slate-50 hover:border-slate-300 transition-all bg-white text-slate-700 text-sm font-semibold shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+                            className="w-full flex items-center justify-center gap-3 py-2 border border-slate-200 rounded-lg hover:bg-slate-50 hover:border-slate-300 transition-all bg-white text-slate-700 text-sm font-semibold shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
                         >
                             {googleLoading ? (
                                 <>
@@ -573,7 +576,7 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                             )}
                         </button>
 
-                        <p className="text-center text-xs text-slate-500 mt-5">
+                        <p className="text-center text-xs text-slate-500 mt-3.5">
                             {mode === 'signup' ? (
                                 <>
                                     Already have an account?{' '}
@@ -601,7 +604,7 @@ function AuthCardContent({ initialMode = 'login' }: AuthCardProps) {
                     </>
                 )}
 
-                <div className="mt-8 pt-4 border-t border-slate-100 flex flex-wrap justify-center gap-x-4 gap-y-2 text-[11px] text-slate-400">
+                <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap justify-center gap-x-4 gap-y-2 text-[11px] text-slate-400">
                     <Link href="/privacy" className="hover:text-slate-600 transition-colors">
                         Privacy Policy
                     </Link>
