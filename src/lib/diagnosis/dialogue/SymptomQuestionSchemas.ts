@@ -157,7 +157,7 @@ export const SYMPTOM_QUESTION_SCHEMAS: SymptomQuestionSchema[] = [
     {
         id: 'dizziness',
         label: 'Dizziness',
-        match: /\b(dizziness|dizzy|vertigo|lightheaded|faint|chakkar)\b/i,
+        match: /\b(dizziness|dizzy|vertigo|lightheaded|light-headed|faint|fainting|giddy|unsteady|off-balance|imbalance|chakkar|sir ghoom|sar ghoom)\b|\b(?:room|head|world)\s+(?:is\s+|won'?t\s+stop\s+)?spins?(?:ning)?\b|चक्कर/i,
         fields: [
             { key: 'chief_complaint', priority: 1, required: true, responseType: 'text', question: 'What is the main problem?' },
             { key: 'dizziness.duration', aliases: ['duration'], priority: 1, required: true, responseType: 'text', question: 'How long has the dizziness been happening?' },
@@ -183,7 +183,7 @@ export const SYMPTOM_QUESTION_SCHEMAS: SymptomQuestionSchema[] = [
     {
         id: 'mental_health',
         label: 'Mental health',
-        match: /\b(anxiety|panic|depression|sad|stress|low mood|hopeless|mental health|ghabrahat|udas)\b/i,
+        match: /\b(anxiety|anxious|panic|depression|depressed|sad|stress|stressed|low mood|feeling\s+(?:really\s+)?down|hopeless|overwhelmed|lonely|mental health|suicidal|suicide|self-harm|want to die|want to be here|ghabrahat|udas)\b/i,
         fields: [
             { key: 'chief_complaint', priority: 1, required: true, responseType: 'text', question: 'What is the main problem?' },
             { key: 'mental_health.safety', priority: 1, required: true, responseType: 'boolean', question: 'Are you having thoughts of harming yourself or feeling unsafe right now?', redFlagFn: (v) => v === 'yes' },

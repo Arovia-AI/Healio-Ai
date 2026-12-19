@@ -91,11 +91,12 @@ Contains Python, TypeScript, and JavaScript maintenance scripts:
 
 * **`scripts/generators/`**: Python PDF generation scripts (`generate_doctor_dossier.py`, `generate_persona_pdf.py`, `generate_arovia_pdf.py`, `generate_pitch_prep_pdf.py`).
 * **`scripts/helpers/`**: One-off helper & test scripts (`organize_workspace.mjs`, `commit_script.js`, `run_full_disease_test.mjs`, `test_long_chat.mjs`).
-* Ingestion & Scrapers: Scripts for ingesting Ayurvedic texts (`ingest_ayurveda_pdfs.ts`), Boericke Homeopathy (`ingest_boericke.ts`), PubMed, and OpenFDA datasets.
+* Ingestion, Backups & Scrapers: Scripts for ingesting Ayurvedic texts (`ingest_ayurveda_pdfs.ts`, `ingest_9gb_newfiles.py`), Boericke Homeopathy (`ingest_boericke.ts`), resumable Supabase knowledge backups (`backup_supabase_knowledge.py`), PubMed, and OpenFDA datasets.
 
 ---
 
 ### 4. `data/` — Knowledge Base & Dataset Spreadsheets
+* **`data/backups/`**: Local gitignored compressed database snapshots (`supabase_backup_<date>/` — zero PII/PHI).
 * **`data/spreadsheets/`**: Essential Medicines List (`Essential_Medicines_List_2013_Delhi.xlsx`) and clinical formulation tables (`cure_minor.xlsx`).
 * Ingested JSON datasets: Traditional home remedies (`nuskhe.json`), homeopathic remedies, and medical knowledge bases.
 

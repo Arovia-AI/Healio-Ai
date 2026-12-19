@@ -294,7 +294,7 @@ export function MessageBubble({ message, diagnosticPreferences }: MessageBubbleP
                     </div>
                 )}
 
-                <span className="mt-1 px-1 text-[11px] text-[#9A9A9A]">
+                <span className="mt-1 px-1 text-[11px] text-[#6B6B6B]">
                     {formatTime(message.timestamp)}
                 </span>
             </div>

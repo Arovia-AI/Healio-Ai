@@ -56,25 +56,23 @@ export async function POST(req: Request) {
             queries.map((query: string) => embedQuery(query))
         );
 
-        const validEmbeddings = embeddingResults
-            .filter(
-                (r): r is PromiseFulfilledResult<number[]> =>
-                    r.status === "fulfilled" && r.value.length > 0
-            )
-            .map((r) => r.value);
+        const embeddingsPerQuery: Array<number[] | null> = embeddingResults.map((r) =>
+            r.status === "fulfilled" && r.value.length > 0 ? r.value : null
+        );
 
-        if (validEmbeddings.length === 0) {
-            console.warn("[RAG Multi-Query] All embeddings failed");
-            return NextResponse.json({ combinedContext: "", remediesFound: [], chunkCount: 0 });
+        const validCount = embeddingsPerQuery.filter((e) => e !== null).length;
+        if (validCount === 0) {
+            console.warn("[RAG Multi-Query] Embeddings unavailable; falling back to PostgreSQL GIN FTS hybrid RPC");
         }
 
-        // ── Step 2: Query Boericke embeddings for each embedding in parallel ─────
+        // ── Step 2: Query Boericke hybrid RPC for each query in parallel ─────────
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const supabase = getSupabaseAdmin() as any;
         const rpcResults = await Promise.allSettled(
-            validEmbeddings.map((embedding) =>
-                supabase.rpc("match_boericke_embeddings", {
-                    query_embedding: embedding,
+            queries.map((q: string, idx: number) =>
+                supabase.rpc("hybrid_match_boericke_embeddings", {
+                    query_embedding: embeddingsPerQuery[idx] ?? null,
+                    query_text: q,
                     match_threshold: matchThreshold,
                     match_count: matchCount,
                 })
@@ -121,7 +119,8 @@ export async function POST(req: Request) {
             combinedContext,
             remediesFound,
             chunkCount: topChunks.length,
-            queriesProcessed: validEmbeddings.length,
+            queriesProcessed: embeddingsPerQuery.length,
+            semanticQueriesCount: validCount,
         });
     } catch (error) {
         console.error("[RAG Multi-Query] Unhandled error:", error);

@@ -104,7 +104,7 @@ const BODY_LOCATION_PATTERN =
     /\b(head|forehead|eye|eyes|ear|ears|nose|throat|neck|chest|stomach|abdomen|belly|back|lower back|shoulder|arm|hand|leg|knee|foot|feet|skin|face|scalp|sinus|tooth|teeth|pelvis|urine|urinary)\b/i;
 
 const SYMPTOM_PATTERN =
-    /\b(fever|headache|cough|cold|rash|vomiting|diarrhea|loose motion|nausea|dizziness|fatigue|weakness|pain|ache|burning|itching|congestion|sore throat|chills|breathless|anxiety|palpitations|swelling|bukhar|khansi|ulti|dast|chakkar|thakan|jalan|khujli)\b/i;
+    /\b(fever|feverish|headache|migraine|cough|coughing|cold|rash|hives|vomiting|vomit|throwing up|throw up|diarrhea|diarrhoea|loose motion|loose motions|nausea|nauseous|nauseated|queasy|dizziness|dizzy|vertigo|lightheaded|light-headed|faint|fainting|giddy|unsteady|spinning|fatigue|fatigued|tired|weakness|weak|exhausted|pain|ache|aching|hurt|hurts|hurting|sore|soreness|burning|itching|itchy|itch|congestion|runny nose|blocked nose|sore throat|chills|shivering|breathless|shortness of breath|short of breath|difficulty breathing|can't breathe|anxiety|anxious|panic|depression|depressed|sad|hopeless|palpitations|swelling|swollen|blister|blisters|acidity|gas|heartburn|indigestion|acid reflux|constipation|constipated|bloating|bleeding|insomnia|numbness|tingling|blurry vision|blurred vision|vision loss|red eye|stye|sprain|strain|fracture|injury|cramp|cramps|bukhar|khansi|dard|sir dard|sar dard|pet dard|kamar dard|gala dard|ulti|dast|chakkar|thakan|kamzori|jalan|khujli|sujan|ghabrahat|udas|kabz|aankh)\b|चक्कर|बुखार|खांसी|दर्द/i;
 
 const SENSATION_PATTERN =
     /\b(sharp|stabbing|dull|aching|burning|itching|tingling|numb|pressure|tightness|throbbing|pulsing|cramping|swollen|tender|blocked|congested|runny|watery|heavy|weak|tired|nausea|uneasy|dry|wet|productive|tight|scratchy|hoarse|sore|raw|stiff|achy)\b/i;
@@ -309,7 +309,7 @@ export function inferAskedFieldFromAssistant(
     if (/how long|since when|when did|duration|how many days/.test(text)) return findFieldByAlias(fieldDefinitions, 'duration');
     if (/scale of 1|1 to 10|intensity|severity|how bad/.test(text)) return findFieldByAlias(fieldDefinitions, 'severity');
     if (/where exactly|which part|location|body/.test(text)) return findFieldByAlias(fieldDefinitions, 'location');
-    if (/feel like|type of discomfort|sensation|sharp|burning|itching/.test(text)) return findFieldByAlias(fieldDefinitions, 'sensation');
+    if (/feel like|type of discomfort|sensation|sharp|burning|itching|spinning|lightheaded|imbalance|near-fainting/.test(text)) return findFieldByAlias(fieldDefinitions, 'sensation');
     if (/other symptoms|alongside|associated|any fever|nausea|dizziness/.test(text)) return findFieldByAlias(fieldDefinitions, 'associated');
     if (/worse|trigger|aggravate|makes it worse/.test(text)) return findFieldByAlias(fieldDefinitions, 'aggravation');
     if (/relief|better|helps|gives relief/.test(text)) return findFieldByAlias(fieldDefinitions, 'amelioration');
@@ -361,6 +361,13 @@ function extractFieldValues(
     const sensation = normalized.match(SENSATION_PATTERN)?.[1];
     setValue('sensation', sensation);
 
+    if (activeSchema.id === 'dizziness') {
+        const dizzinessType = normalized.match(/\b(room\s+spins?|spinning|spins|vertigo|lightheadedness|lightheaded|light-headed|imbalance|off-balance|unsteady|near-fainting|near fainting)\b/i)?.[1];
+        if (dizzinessType) {
+            setValue('dizziness.type', dizzinessType);
+        }
+    }
+
     const associatedMatches = normalized.match(new RegExp(ASSOCIATED_SYMPTOM_PATTERN.source, 'gi'));
     if (associatedMatches && associatedMatches.length > 0) {
         setValue('associated', Array.from(new Set(associatedMatches.map(normalizeValue))).join(', '));
@@ -392,7 +399,7 @@ function extractFieldValues(
         if (redFlagField) values[redFlagField] = normalized;
     }
 
-    if (SYMPTOM_PATTERN.test(normalized) && !values.chief_complaint) {
+    if ((SYMPTOM_PATTERN.test(normalized) || (activeSchema.id !== 'generic' && activeSchema.match.test(normalized))) && !values.chief_complaint) {
         values.chief_complaint = normalized;
     }
 
@@ -551,7 +558,7 @@ export function buildConversationIntakeState(messages: ChatTranscriptMessage[]):
     }
 
     const isNonLocalizedSymptom =
-        /\b(nausea|nauseous|nauseated|vomiting|vomit|diarrhea|loose motion|dast|ulti|fever|bukhar|fatigue|weakness|thakan|kamzori|dizziness|chakkar|cold|cough|khansi|rash|acidity|gas|indigestion|queasy)\b/i.test(userText) ||
+        /\b(nausea|nauseous|nauseated|vomiting|vomit|diarrhea|loose motion|dast|ulti|fever|bukhar|fatigue|weakness|thakan|kamzori|dizziness|dizzy|vertigo|lightheaded|chakkar|cold|cough|khansi|rash|acidity|gas|indigestion|queasy)\b/i.test(userText) ||
         ['fever', 'vomiting_diarrhea', 'cough_cold', 'dizziness', 'fatigue', 'skin_rash', 'mental_health', 'eye_problem'].includes(activeSchema.id);
 
     const pendingQueue = fieldDefinitions

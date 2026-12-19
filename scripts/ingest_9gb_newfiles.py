@@ -20,7 +20,7 @@ To reset and re-ingest from scratch:
   Delete logs/newfiles_manifest.json and re-run.
 """
 
-import os, sys, re, json, time, unicodedata, site
+import os, sys, re, json, time, unicodedata, site, hashlib
 from pathlib import Path
 import requests
 
@@ -45,11 +45,19 @@ SUPABASE_URL = os.environ["NEXT_PUBLIC_SUPABASE_URL"]
 SUPABASE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
 JINA_KEYS    = [k.strip() for k in os.environ.get("JINA_API_KEYS", os.environ.get("JINA_API_KEY","")).split(",") if k.strip()]
 GEMINI_KEYS  = [k.strip() for k in os.environ.get("GEMINI_API_KEYS", os.environ.get("GEMINI_API_KEY","")).split(",") if k.strip()]
+LOCAL_JINA_ONNX_DIR = Path(
+    os.environ.get(
+        "LOCAL_JINA_ONNX_DIR",
+        str(Path(r"C:\Users\JATIN\.gemini\antigravity\brain\ba5c15df-7c6b-4e4d-b56a-f0267cb3b61e\scratch\jina_v3_onnx"))
+    )
+)
+USE_LOCAL_JINA_ONLY = os.environ.get("USE_LOCAL_JINA_ONLY", "0") == "1"
+USE_LOCAL_OCR_ONLY  = os.environ.get("USE_LOCAL_OCR_ONLY", "1") == "1"
 
 if not SUPABASE_URL or not SUPABASE_KEY:
     print("❌ Missing SUPABASE env vars in .env.local"); sys.exit(1)
-if not JINA_KEYS:
-    print("❌ Missing JINA_API_KEY(S) in .env.local"); sys.exit(1)
+if not JINA_KEYS and not LOCAL_JINA_ONNX_DIR.exists():
+    print("❌ Missing JINA_API_KEY(S) and LOCAL_JINA_ONNX_DIR"); sys.exit(1)
 
 # ── Try loading Rich for beautiful progress bars ───────────────────────────────
 try:
@@ -103,14 +111,15 @@ os.environ["MKL_NUM_THREADS"] = "12"
 os.environ["OPENBLAS_NUM_THREADS"] = "12"
 
 PROCESSED_DIR  = ROOT_DIR / "data" / "newfiles_processed"
-MANIFEST_FILE  = ROOT_DIR / "logs" / "newfiles_manifest.json"
+MANIFEST_FILE  = Path(os.environ.get("NEWFILES_MANIFEST_PATH", str(ROOT_DIR / "logs" / "newfiles_manifest.json")))
 TABLE_NAME     = "ayurvedic_knowledge_embeddings"
 SOURCE_TAG     = "NEWFiles"
 
 CHUNK_SIZE  = 800
 CHUNK_OVERLAP = 150
-EMBED_BATCH = 256     # chunks per batch (max ONNX SIMD throughput)
-DB_BATCH    = 300     # rows per Supabase INSERT
+EMBED_BATCH = int(os.environ.get("EMBED_BATCH", "256"))
+DB_BATCH    = int(os.environ.get("DB_BATCH", "15"))
+DB_BATCH_SLEEP = float(os.environ.get("DB_BATCH_SLEEP", "0.6"))
 MIN_CHUNK_LEN = 60    # chars
 
 VALID_EXTS  = {".pdf"}
@@ -149,6 +158,31 @@ SB_HEADERS = {
     "Prefer":        "return=minimal"
 }
 
+SKIP_FILENAMES = {
+    "sterling_list_fall2019.pdf",
+    "ms19_guide.pdf",
+}
+
+def _is_native_text_pdf(pdf_path: Path) -> bool:
+    try:
+        doc = fitz.open(str(pdf_path))
+        n = len(doc)
+        if n == 0:
+            doc.close()
+            return False
+        step = max(1, n // 10)
+        indices = list(range(0, n, step))[:10]
+        dense_pages = 0
+        total_chars = 0
+        for idx in indices:
+            txt = (doc.load_page(idx).get_text("text") or "").strip()
+            total_chars += len(txt)
+            if len(txt) >= 150:
+                dense_pages += 1
+        doc.close()
+        return dense_pages >= 3 or (total_chars / max(len(indices), 1)) >= 250
+    except Exception:
+        return False
 # ── Category Inferral ──────────────────────────────────────────────────────────
 def infer_category(name: str) -> str:
     n = name.lower()
@@ -235,30 +269,72 @@ def load_manifest() -> dict:
 def save_manifest(m: dict):
     MANIFEST_FILE.write_text(json.dumps(m, indent=2, ensure_ascii=False), encoding="utf-8")
 
-# ── Existing DB text cache ─────────────────────────────────────────────────────
-def load_existing_db_cache() -> set:
-    print("⚡ Instant cache ready (Manifest state enabled)")
-    return set()
+# ── Existing DB text cache (ONLY source='NEWFiles', existing rows untouched) ─
+def _text_hash(text: str) -> bytes:
+    return hashlib.blake2b(text.encode("utf-8"), digest_size=16).digest()
 
-# ── Local RapidOCR Engine (GPU 0 Hardware Accelerated: NVIDIA RTX 4060) ─────────
+def load_existing_db_cache() -> set:
+    """Cursor-paginate existing source='NEWFiles' rows from Supabase to prevent duplicate inserts."""
+    cache = set()
+    last_id = 0
+    read_headers = {
+        "apikey": SUPABASE_KEY,
+        "Authorization": f"Bearer {SUPABASE_KEY}",
+    }
+    print(f"🔎 Loading existing '{SOURCE_TAG}' chunk hashes from Supabase (existing datasets untouched)...", flush=True)
+    while True:
+        try:
+            url = (
+                f"{SUPABASE_URL}/rest/v1/{TABLE_NAME}"
+                f"?select=id,text&source=eq.{SOURCE_TAG}&id=gt.{last_id}&order=id.asc&limit=500"
+            )
+            r = requests.get(url, headers=read_headers, timeout=30)
+            if r.status_code != 200:
+                print(f"  ⚠️ Cache query HTTP {r.status_code}: {r.text[:160]}", flush=True)
+                break
+            rows = r.json()
+            if not rows:
+                break
+            for row in rows:
+                txt = row.get("text")
+                if txt:
+                    cache.add(_text_hash(txt))
+                rid = row.get("id", 0)
+                if rid > last_id:
+                    last_id = rid
+            if len(rows) < 500:
+                break
+            time.sleep(0.05)
+        except Exception as e:
+            print(f"  ⚠️ Cache load exception: {e}", flush=True)
+            break
+    print(f"⚡ Loaded {len(cache):,} existing '{SOURCE_TAG}' chunks into dedup cache", flush=True)
+    return cache
+
+# ── Local RapidOCR Engine (GPU 1 Hardware Accelerated: NVIDIA RTX 4060) ─────────
 HAS_RAPID_OCR = False
 rapid_ocr_engine = None
 try:
     import rapidocr_onnxruntime.utils.infer_engine as ie
     from rapidocr_onnxruntime import RapidOCR
 
-    # Force DirectML provider binding to GPU 0 (NVIDIA GeForce RTX 4060)
     def _gpu_get_ep_list(self):
         self.use_cuda = False
         self.use_directml = True
-        return [('DmlExecutionProvider', {'device_id': 0}), ('CPUExecutionProvider', {})]
+        pref = int(os.environ.get("DML_DEVICE_ID", "1"))
+        return [('DmlExecutionProvider', {'device_id': pref}), ('CPUExecutionProvider', {})]
 
     ie.OrtInferSession._get_ep_list = _gpu_get_ep_list
 
-    rapid_ocr_engine = RapidOCR()
+    rapid_ocr_engine = RapidOCR(use_cls=False)
     HAS_RAPID_OCR = True
 except Exception:
-    pass
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+        rapid_ocr_engine = RapidOCR(use_cls=False)
+        HAS_RAPID_OCR = True
+    except Exception:
+        pass
 
 import threading
 fitz_lock = threading.Lock()
@@ -278,9 +354,10 @@ def ocr_bytes(img_bytes: bytes) -> str:
         except Exception:
             pass
 
-    # 2. Fallback to Gemini Vision API
-    if not HAS_GEMINI: return ""
-    for attempt in range(len(GEMINI_KEYS)):
+    # 2. Fallback to Gemini Vision API (disabled when USE_LOCAL_OCR_ONLY=1 to prevent network hangs)
+    if USE_LOCAL_OCR_ONLY or not HAS_GEMINI:
+        return ""
+    for attempt in range(min(2, len(GEMINI_KEYS))):
         try:
             resp = gemini_client.models.generate_content(
                 model='gemini-flash-latest',
@@ -289,41 +366,144 @@ def ocr_bytes(img_bytes: bytes) -> str:
                     genai_types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
                 ]
             )
-            time.sleep(1.0)
+            time.sleep(0.5)
             return resp.text or ""
-        except Exception as e:
+        except Exception:
             rotate_gemini()
-            time.sleep(1)
+            time.sleep(0.5)
     return ""
 
 _local_embed_model = None
 
 def get_local_embedder():
+    """
+    Loads local jinaai/jina-embeddings-v3 FP16 ONNX runtime matching the
+    768-dim Matryoshka vector space of the existing 84,201 DB rows.
+    NEVER falls back to BGE/mpnet (incompatible vector spaces).
+    """
     global _local_embed_model
     if _local_embed_model is None:
-        try:
-            from fastembed import TextEmbedding
-            print("  ⚡ Loading local 768-dim ONNX embedding model (BAAI/bge-base-en-v1.5)...", flush=True)
-            _local_embed_model = TextEmbedding(model_name="BAAI/bge-base-en-v1.5")
-        except Exception:
-            try:
-                import torch
-                torch.set_num_threads(8)
-                from sentence_transformers import SentenceTransformer
-                print("  ⚡ Loading local 768-dim embedding model (all-mpnet-base-v2)...", flush=True)
-                _local_embed_model = SentenceTransformer('sentence-transformers/all-mpnet-base-v2')
-            except Exception as e:
-                print(f"  ❌ Local embedder error: {e}", flush=True)
+        model_file = LOCAL_JINA_ONNX_DIR / "model_fp16.onnx"
+        if not model_file.exists():
+            model_file = LOCAL_JINA_ONNX_DIR / "model.onnx"
+        tok_file = LOCAL_JINA_ONNX_DIR / "tokenizer.json"
+        cfg_file = LOCAL_JINA_ONNX_DIR / "config.json"
+
+        if not model_file.exists() or not tok_file.exists() or not cfg_file.exists():
+            raise RuntimeError(
+                f"Local jina-embeddings-v3 ONNX artifacts not found in {LOCAL_JINA_ONNX_DIR}. "
+                "Refusing to fall back to incompatible embedding models."
+            )
+
+        import numpy as np
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        loras = cfg.get("lora_adaptations", ["retrieval.query", "retrieval.passage", "separation", "classification", "text-matching"])
+        task_name = os.environ.get("JINA_TASK_TYPE", "retrieval.passage")
+        task_idx = loras.index(task_name) if task_name in loras else 1
+        prefix = cfg.get("task_instructions", {}).get(task_name, "") if os.environ.get("JINA_USE_TASK_PREFIX", "1") == "1" else ""
+
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        sess_opts.log_severity_level = 3
+
+        avail = ort.get_available_providers()
+        sess = None
+        if os.environ.get("JINA_FORCE_CPU", "0") != "1":
+            if "CUDAExecutionProvider" in avail:
+                try:
+                    sess = ort.InferenceSession(str(model_file), sess_options=sess_opts, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+                except Exception:
+                    sess = None
+            if sess is None and "DmlExecutionProvider" in avail:
+                pref_dev = int(os.environ.get("DML_DEVICE_ID", "1"))
+                for dev_id in ([pref_dev] + ([0] if pref_dev != 0 else [])):
+                    try:
+                        sess = ort.InferenceSession(
+                            str(model_file),
+                            sess_options=sess_opts,
+                            providers=[("DmlExecutionProvider", {"device_id": dev_id}), "CPUExecutionProvider"]
+                        )
+                        break
+                    except Exception:
+                        sess = None
+        if sess is None:
+            sess = ort.InferenceSession(str(model_file), sess_options=sess_opts, providers=["CPUExecutionProvider"])
+
+        tok = Tokenizer.from_file(str(tok_file))
+        tok.enable_truncation(max_length=512)
+        tok.enable_padding(pad_id=cfg.get("pad_token_id", 1), pad_token="<pad>")
+
+        out_names = [o.name for o in sess.get_outputs()]
+        embed_out_name = "text_embeds" if "text_embeds" in out_names else out_names[0]
+
+        print(
+            f"  ⚡ Loaded local jina-embeddings-v3 ({model_file.name}, task={task_name}[{task_idx}], prefix={bool(prefix)}) on {sess.get_providers()[0]}",
+            flush=True
+        )
+        _local_embed_model = {
+            "sess": sess,
+            "tok": tok,
+            "np": np,
+            "task_idx": task_idx,
+            "prefix": prefix,
+            "input_names": {i.name: i for i in sess.get_inputs()},
+            "out_name": embed_out_name,
+        }
     return _local_embed_model
 
-# ── Jina & Local Embedding Batch ──────────────────────────────────────────────
-_jina_quota_exhausted = False
+# ── Jina & Local Jina-v3 ONNX Embedding Batch ─────────────────────────────────
+_jina_quota_exhausted = USE_LOCAL_JINA_ONLY
+
+def _encode_local_jina_v3(texts: list) -> list:
+    if not texts:
+        return []
+    bundle = get_local_embedder()
+    sess = bundle["sess"]
+    tok = bundle["tok"]
+    np = bundle["np"]
+    task_idx = bundle["task_idx"]
+    prefix = bundle["prefix"]
+    inp_map = bundle["input_names"]
+    out_name = bundle["out_name"]
+
+    sub_bs = int(os.environ.get("LOCAL_EMBED_SUBBATCH", "32"))
+    prefixed = [f"{prefix}{t}" for t in texts] if prefix else texts
+
+    # Group similarly sized chunks to minimize attention padding waste while restoring input order
+    order = sorted(range(len(prefixed)), key=lambda idx: len(prefixed[idx]))
+    results = [None] * len(prefixed)
+
+    for i in range(0, len(order), sub_bs):
+        batch_indices = order[i:i + sub_bs]
+        sub = [prefixed[idx] for idx in batch_indices]
+        encs = tok.encode_batch(sub)
+        input_ids = np.array([e.ids for e in encs], dtype=np.int64)
+        attention_mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
+        feed = {"input_ids": input_ids, "attention_mask": attention_mask}
+        if "task_id" in inp_map:
+            if len(inp_map["task_id"].shape) == 1:
+                feed["task_id"] = np.full((len(sub),), task_idx, dtype=np.int64)
+            else:
+                feed["task_id"] = np.array(task_idx, dtype=np.int64)
+
+        out = sess.run([out_name], feed)[0]
+        mask = attention_mask[:, :, None].astype(np.float32)
+        pooled = (out.astype(np.float32) * mask).sum(axis=1) / np.clip(mask.sum(axis=1), 1e-9, None)
+        trunc = pooled[:, :768]
+        norms = np.clip(np.linalg.norm(trunc, axis=1, keepdims=True), 1e-12, None)
+        normed = (trunc / norms).astype(np.float32).tolist()
+        for local_pos, orig_idx in enumerate(batch_indices):
+            results[orig_idx] = normed[local_pos]
+    return results
 
 def jina_embed_batch(texts: list) -> list:
     global _jina_quota_exhausted
     last_err = None
-    if not _jina_quota_exhausted:
-        for attempt in range(len(JINA_KEYS)):
+    if not _jina_quota_exhausted and JINA_KEYS:
+        for _ in range(len(JINA_KEYS)):
             key = next_jina_key()
             try:
                 r = requests.post(
@@ -335,46 +515,62 @@ def jina_embed_batch(texts: list) -> list:
                 if r.status_code == 200:
                     return [d["embedding"] for d in r.json()["data"]]
                 last_err = f"HTTP {r.status_code}: {r.text[:120]}"
-                if r.status_code == 403 or "INSUFFICIENT_BALANCE" in r.text:
+                if r.status_code in (401, 402, 403) or "INSUFFICIENT_BALANCE" in r.text:
                     continue
             except Exception as e:
                 last_err = str(e)
         _jina_quota_exhausted = True
-        print("  ⚡ Jina API quota exhausted across all keys — switched to 100% Local FastEmbed ONNX Engine (0s network delay).", flush=True)
+        print("  ⚡ Jina API quota exhausted across all keys — switched cleanly to Local jina-embeddings-v3 ONNX Engine.", flush=True)
 
-    # Local fallback
-    embedder = get_local_embedder()
-    if embedder is not None:
-        try:
-            if hasattr(embedder, "embed"):
-                # fastembed TextEmbedding
-                vecs = list(embedder.embed(texts))
-                return [v.tolist() for v in vecs]
-            elif hasattr(embedder, "encode"):
-                # SentenceTransformer
-                vecs = embedder.encode(texts, show_progress_bar=False, batch_size=64)
-                return [v.tolist() for v in vecs]
-        except Exception as e:
-            last_err = f"Local embedder failed: {e}"
+    return _encode_local_jina_v3(texts)
 
-    raise RuntimeError(f"All Jina keys and local embedder failed: {last_err}")
+# ── Supabase Bulk Insert (Thread-Local Persistent Keep-Alive Sessions) ─────────
+_SB_TLS = threading.local()
 
-# ── Supabase Bulk Insert ───────────────────────────────────────────────────────
+def _get_sb_session():
+    sess = getattr(_SB_TLS, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(SB_HEADERS)
+        _SB_TLS.session = sess
+    return sess
+
 def supabase_insert_batch(rows: list) -> int:
-    for attempt in range(3):
+    rpc_rows = []
+    for row in rows:
+        emb = row["embedding"]
+        emb_str = emb if isinstance(emb, str) else "[" + ",".join(f"{x:.7g}" for x in emb) + "]"
+        rpc_rows.append({
+            "source": row["source"],
+            "book": row["book"],
+            "category": row["category"],
+            "page": row["page"],
+            "section": row["section"],
+            "text": row["text"],
+            "keywords": row.get("keywords") or [],
+            "embedding": emb_str,
+        })
+
+    for attempt in range(4):
         try:
-            r = requests.post(
-                f"{SUPABASE_URL}/rest/v1/{TABLE_NAME}",
-                json=rows,
-                headers=SB_HEADERS,
-                timeout=60
+            sess = _get_sb_session()
+            r = sess.post(
+                f"{SUPABASE_URL}/rest/v1/rpc/insert_newfiles_batch",
+                json={"p_rows": rpc_rows},
+                timeout=95
             )
-            if r.status_code in (200, 201):
-                return len(rows)
-            if attempt < 2:
-                time.sleep(2)
-        except Exception:
-            time.sleep(2)
+            if r.status_code == 200:
+                cnt = r.json()
+                return len(rows) if isinstance(cnt, int) else len(rows)
+            print(f"    ⚠️ Insert HTTP {r.status_code} (attempt {attempt+1}): {r.text[:200]}", flush=True)
+            if r.status_code >= 500 or r.status_code == 429:
+                _SB_TLS.session = None
+            if attempt < 3:
+                time.sleep(2 * (attempt + 1))
+        except Exception as e:
+            print(f"    ⚠️ Insert error (attempt {attempt+1}): {e}", flush=True)
+            _SB_TLS.session = None
+            time.sleep(2 * (attempt + 1))
     return 0
 
 # ── Core File Processor ────────────────────────────────────────────────────────
@@ -400,7 +596,16 @@ def process_one_file(pdf_path: Path, manifest: dict, db_cache: set,
     result["pages"] = num_pages
     all_chunks = []
 
-    # ── Extract text page by page (Thread-safe 8x Multi-threading) ────────────
+    # Skip OCR on low-text illustration/divider pages inside native digital textbooks
+    sample_step = max(1, num_pages // 10)
+    sample_indices = list(range(0, num_pages, sample_step))[:10]
+    dense_count = sum(
+        1 for idx in sample_indices
+        if len((doc.load_page(idx).get_text("text") or "").strip()) >= 150
+    )
+    is_native_text_book = dense_count >= 3
+
+    # ── Extract text page by page (Thread-safe 16x Multi-threading) ───────────
     def _extract_single_page(pno: int) -> list:
         raw = ""
         img_bytes = None
@@ -408,8 +613,8 @@ def process_one_file(pdf_path: Path, manifest: dict, db_cache: set,
             try:
                 page = doc.load_page(pno)
                 raw  = page.get_text("text")
-                if len(raw.strip()) < 40:
-                    pix = page.get_pixmap(dpi=110)
+                if len(raw.strip()) < 40 and not is_native_text_book:
+                    pix = page.get_pixmap(dpi=100)
                     img_bytes = pix.tobytes("png")
             except Exception:
                 pass
@@ -460,36 +665,45 @@ def process_one_file(pdf_path: Path, manifest: dict, db_cache: set,
     result["chunks_extracted"] = len(all_chunks)
 
     # ── Deduplicate against cache ──────────────────────────────────────────────
-    new_chunks = [c for c in all_chunks if c["text"] not in db_cache]
+    new_chunks = [c for c in all_chunks if _text_hash(c["text"]) not in db_cache]
     skipped = len(all_chunks) - len(new_chunks)
 
-    # ── Embed & Insert in batches ──────────────────────────────────────────────
+    # ── Embed & Insert gently (single sequential DB writer + small 15-row chunks) ─
     inserted = 0
     for i in range(0, len(new_chunks), EMBED_BATCH):
         batch = new_chunks[i:i + EMBED_BATCH]
         texts = [c["text"] for c in batch]
         try:
             embeddings = jina_embed_batch(texts)
-            rows = []
-            for j, ch in enumerate(batch):
-                rows.append({**ch, "embedding": embeddings[j]})
-                db_cache.add(ch["text"])
+            rows = [{**ch, "embedding": embeddings[j]} for j, ch in enumerate(batch)]
 
-            # Insert in DB_BATCH sub-batches
             for k in range(0, len(rows), DB_BATCH):
-                sub = rows[k:k+DB_BATCH]
-                inserted += supabase_insert_batch(sub)
+                sub_r = rows[k:k+DB_BATCH]
+                sub_c = batch[k:k+DB_BATCH]
+                ok = supabase_insert_batch(sub_r)
+                if ok > 0:
+                    inserted += ok
+                    for ch_ok in sub_c:
+                        db_cache.add(_text_hash(ch_ok["text"]))
+                if DB_BATCH_SLEEP > 0:
+                    time.sleep(DB_BATCH_SLEEP)
 
-            print(f"    ↳ Embedded & inserted {inserted}/{len(new_chunks)} chunks into Supabase DB...", flush=True)
-
+            if (i // EMBED_BATCH + 1) % 4 == 0 or i + EMBED_BATCH >= len(new_chunks):
+                print(f"    ↳ Embedded & inserted {inserted}/{len(new_chunks)} chunks (batch={DB_BATCH}, sleep={DB_BATCH_SLEEP}s)...", flush=True)
         except Exception as e:
             console.print(f"[red]    Embed/insert error: {e}[/red]" if RICH else f"    Error: {e}")
             time.sleep(3)
 
+    if new_chunks:
+        print(f"    ↳ Upload finished: {inserted}/{len(new_chunks)} chunks inserted into Supabase DB.", flush=True)
+        time.sleep(1.5)
+
     result["chunks_inserted"] = inserted
     result["chunks_skipped"]  = skipped
-    if len(all_chunks) > 0 and (inserted > 0 or skipped > 0):
+    if len(all_chunks) > 0 and (inserted + skipped) >= len(all_chunks):
         result["status"] = "COMPLETED"
+    elif inserted > 0 or skipped > 0:
+        result["status"] = "PARTIAL"
     else:
         result["status"] = "PENDING"
     result["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -504,9 +718,11 @@ def discover_files() -> list:
         dirs[:] = [d for d in dirs if "Google Drive_files" not in d]
         for n in names:
             ext = Path(n).suffix.lower()
-            if ext in VALID_EXTS:
+            lo = n.lower()
+            if ext in VALID_EXTS and lo not in SKIP_FILENAMES and not any(bad in lo for bad in ("audit_data", "pitch deck", "veterinary")):
                 files.append(Path(root) / n)
-    files.sort(key=lambda p: p.stat().st_size)   # small files first
+    # Process fast zero-OCR digital text PDFs before scanned PDFs (size asc within each tier)
+    files.sort(key=lambda p: (0 if _is_native_text_pdf(p) else 1, p.stat().st_size))
     return files
 
 
@@ -556,6 +772,26 @@ def print_summary_table(manifest: dict, all_files: list):
 # MAIN
 # ═════════════════════════════════════════════════════════════════════════════
 def main():
+    # Prevent Windows system sleep while long ingestion runs
+    _win_kernel32 = None
+    try:
+        if os.name == "nt":
+            import ctypes
+            _win_kernel32 = ctypes.windll.kernel32
+            _win_kernel32.SetThreadExecutionState(0x80000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    except Exception:
+        _win_kernel32 = None
+
+    try:
+        _run_main()
+    finally:
+        if _win_kernel32 is not None:
+            try:
+                _win_kernel32.SetThreadExecutionState(0x80000000)  # ES_CONTINUOUS
+            except Exception:
+                pass
+
+def _run_main():
     if RICH:
         console.print(Panel(
             Text("🧠  AROVIA.AI — 9 GB BOOK BRAIN INGESTOR", style="bold cyan", justify="center"),

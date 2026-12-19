@@ -210,45 +210,40 @@ async function fetchMultiQueryRAG(
 
         const validEmbeddings = validJinaEmbeddings.length > 0 ? validJinaEmbeddings : validGeminiEmbeddings;
 
-        if (validEmbeddings.length === 0) {
-            throw new Error('No valid embeddings available from Jina or Gemini');
-        }
-
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const db = supabase as any;
 
-        // Unwrap home remedy embedding (Jina or Gemini fallback)
+        // Unwrap home remedy embedding (Jina or Gemini fallback — nullable when FTS-only runs)
         const homeEmbedding = homeEmbResult.status === 'fulfilled' && homeEmbResult.value?.length
             ? homeEmbResult.value
             : validEmbeddings[0] || null;
 
-        // ── Fan-out all Supabase RPCs simultaneously ──────────────────────────────────
-        // Boericke + Ayurvedic per embedding + home remedies — all in parallel
+        // ── Fan-out all Supabase Hybrid (Vector + GIN FTS) RPCs simultaneously ────────
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const rpcPromises: Promise<any>[] = [];
-        // 1. Boericke — 768-dim embeddings
-        validEmbeddings.forEach(embedding => {
+        queries.forEach((queryText, idx) => {
+            const embedding = validEmbeddings[idx] || validEmbeddings[0] || null;
             rpcPromises.push(
-                db.rpc("match_boericke_embeddings", {
+                db.rpc("hybrid_match_boericke_embeddings", {
                     query_embedding: embedding,
-                    match_threshold: 0.60,
+                    query_text: queryText,
+                    match_threshold: 0.58,
                     match_count: Math.ceil(AI_PHASE_CONFIG.rag.matchCountPerQuery / 2),
                 }).then((res: { data: unknown }) => ({ type: 'boericke', data: res.data }))
             );
             rpcPromises.push(
-                db.rpc("match_ayurvedic_pdfs", {
+                db.rpc("hybrid_match_ayurvedic_pdfs", {
                     query_embedding: embedding,
+                    query_text: queryText,
                     match_threshold: 0.60,
                     match_count: Math.ceil(AI_PHASE_CONFIG.rag.matchCountPerQuery / 2),
                 }).then((res: { data: unknown }) => ({ type: 'ayurvedic_pdfs', data: res.data }))
             );
-        });
-        // 2. Ayurvedic (PlanetAyurveda + NewSources + WHO ICD-11) — 768-dim embeddings
-        validEmbeddings.forEach(ayurvedicEmb => {
             rpcPromises.push(
                 Promise.race([
-                    db.rpc("search_ayurvedic_knowledge", {
-                        query_embedding: ayurvedicEmb,
+                    db.rpc("hybrid_search_ayurvedic_knowledge", {
+                        query_embedding: embedding,
+                        query_text: queryText,
                         match_threshold: 0.52,
                         match_count: Math.ceil(AI_PHASE_CONFIG.rag.matchCountPerQuery / 2),
                     }).then((res: { data: unknown }) => ({ type: 'ayurvedic', data: res.data })),
@@ -259,22 +254,20 @@ async function fetchMultiQueryRAG(
             );
         });
 
-        // 3. Home Remedies RPC (embedding already available from parallel fetch)
+        // 3. Home Remedies Hybrid RPC (works via GIN FTS even if embedding is null)
         let homeRemedyContext = '';
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        let homeRpcPromise: Promise<any> | null = null;
-        if (homeEmbedding) {
-            homeRpcPromise = db.rpc('match_home_remedy_embeddings', {
-                query_embedding: homeEmbedding,
-                match_threshold: 0.58,
-                match_count: 5,
-            });
-        }
+        const homeRpcPromise: Promise<unknown> = db.rpc('hybrid_match_home_remedy_embeddings', {
+            query_embedding: homeEmbedding,
+            query_text: homeQuery,
+            match_threshold: 0.55,
+            match_count: 5,
+        });
 
         // Await all Boericke/Ayurvedic RPCs + home remedy RPC concurrently
         const [rpcResults, homeRes] = await Promise.all([
             Promise.allSettled(rpcPromises),
-            homeRpcPromise ? homeRpcPromise.catch(() => null) : Promise.resolve(null),
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (homeRpcPromise as Promise<any>).catch(() => null),
         ]);
 
         // Process home remedy result
@@ -400,38 +393,39 @@ async function fetchMultiQueryRAG(
         try {
             const supabase = getSupabaseAdmin();
 
-            // Fallback: single query using both providers in parallel
+            // Fallback: single query using available embeddings or Postgres GIN FTS
             const { jina: jinaEmb, gemini768: geminiEmb } = await getParallelEmbeddings(symptomText);
-            const homeEmb = jinaEmb; // Jina for home remedies too
-
-            const activeEmb = jinaEmb || geminiEmb;
-            if (!activeEmb) return { ...EMPTY_RAG_RESULT };
+            const activeEmb = jinaEmb || geminiEmb || null;
 
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const fdb = supabase as any;
 
-            // Fan-out all RPCs with available 768-dim embedding
+            // Fan-out all Hybrid RPCs (works via GIN FTS even if activeEmb is null)
             const [boerickeRes, ayurvedicRes, homeRes, pdfRes] = await Promise.all([
-                fdb.rpc("match_boericke_embeddings", {
+                fdb.rpc("hybrid_match_boericke_embeddings", {
                     query_embedding: activeEmb,
-                    match_threshold: 0.60,
+                    query_text: symptomText,
+                    match_threshold: 0.58,
                     match_count: 3,
                 }),
                 Promise.race([
-                    fdb.rpc("search_ayurvedic_knowledge", {
+                    fdb.rpc("hybrid_search_ayurvedic_knowledge", {
                         query_embedding: activeEmb,
+                        query_text: symptomText,
                         match_threshold: 0.52,
                         match_count: 3,
                     }),
                     new Promise<{ data: null }>((r) => setTimeout(() => r({ data: null }), 5_000)),
                 ]),
-                fdb.rpc('match_home_remedy_embeddings', {
+                fdb.rpc('hybrid_match_home_remedy_embeddings', {
                     query_embedding: activeEmb,
-                    match_threshold: 0.58,
+                    query_text: symptomText,
+                    match_threshold: 0.55,
                     match_count: 4,
                 }),
-                fdb.rpc("match_ayurvedic_pdfs", {
+                fdb.rpc("hybrid_match_ayurvedic_pdfs", {
                     query_embedding: activeEmb,
+                    query_text: symptomText,
                     match_threshold: 0.60,
                     match_count: 3,
                 }),
