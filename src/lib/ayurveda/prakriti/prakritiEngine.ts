@@ -13,6 +13,74 @@ import {
     AssessmentQuality,
     ScoringWeight
 } from '../types';
+import { PRAKRITI_QUESTIONS, PrakritiQuestion } from './prakritiQuestionnaire';
+
+/**
+ * Answers to the 60-question Prakriti bank:
+ * question id (e.g. 'P1') -> index of the chosen option.
+ */
+export type PrakritiAnswers = Record<string, number>;
+
+export interface PrakritiQuestionnaireScore {
+    /** Dosha percentages (0-100). All 0 when nothing was answered. */
+    scores: DoshaScores;
+    /** Type label from determinePrakritiType(), or null when nothing was answered. */
+    prakriti: PrakritiType | null;
+    /** Questions answered / questions in the bank (0-1). */
+    confidence: number;
+    questionsAnswered: number;
+    questionsTotal: number;
+}
+
+/**
+ * Score answers from the 60-question Prakriti bank.
+ * Each chosen option adds its weight to its dosha; the totals are converted
+ * to percentages and labelled with determinePrakritiType().
+ * Unknown question ids and out-of-range option indexes are ignored.
+ */
+export function scorePrakritiAnswers(
+    answers: PrakritiAnswers,
+    questions: PrakritiQuestion[] = PRAKRITI_QUESTIONS
+): PrakritiQuestionnaireScore {
+    const raw: DoshaScores = { vata: 0, pitta: 0, kapha: 0 };
+    let questionsAnswered = 0;
+
+    for (const question of questions) {
+        const optionIndex = answers[question.id];
+        if (optionIndex === undefined) continue;
+        const option = question.options[optionIndex];
+        if (!option) continue;
+        raw[option.dosha] += option.weight;
+        questionsAnswered++;
+    }
+
+    const questionsTotal = questions.length;
+    const total = raw.vata + raw.pitta + raw.kapha;
+
+    if (total === 0) {
+        return {
+            scores: { vata: 0, pitta: 0, kapha: 0 },
+            prakriti: null,
+            confidence: 0,
+            questionsAnswered: 0,
+            questionsTotal
+        };
+    }
+
+    const scores: DoshaScores = {
+        vata: Math.round((raw.vata / total) * 100),
+        pitta: Math.round((raw.pitta / total) * 100),
+        kapha: Math.round((raw.kapha / total) * 100)
+    };
+
+    return {
+        scores,
+        prakriti: determinePrakritiType(scores),
+        confidence: questionsTotal > 0 ? questionsAnswered / questionsTotal : 0,
+        questionsAnswered,
+        questionsTotal
+    };
+}
 
 /**
  * Prakriti Questionnaire Data
@@ -266,7 +334,7 @@ function calculateWeightedScores(
  * Determine Prakriti type from dosha scores
  * Based on classical Ayurvedic guidelines
  */
-function determinePrakritiType(scores: DoshaScores): PrakritiType {
+export function determinePrakritiType(scores: DoshaScores): PrakritiType {
     const sorted = Object.entries(scores)
         .sort(([, a], [, b]) => b - a) as [DoshaType, number][];
 

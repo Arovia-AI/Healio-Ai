@@ -130,13 +130,74 @@ const RITUCHARYA: Record<string, SeasonalDoshicInfluence> = {
 };
 
 /**
+ * Minimum number of personal signals (lifestyle, diet, symptoms) needed
+ * before a Vikriti verdict is given. Season alone is never a signal.
+ */
+export const MIN_VIKRITI_SIGNALS = 2;
+
+/** Baseline used when the user has no Prakriti on file. */
+export const BALANCED_BASELINE: DoshaScores = { vata: 100 / 3, pitta: 100 / 3, kapha: 100 / 3 };
+
+/**
+ * How many signal points the Prakriti baseline is worth. Signals are added
+ * on top of it, so 100 signal points for one dosha roughly doubles its share.
+ */
+const BASELINE_MASS = 100;
+
+export type VikritiEvaluation =
+    | {
+        status: 'insufficient-signals';
+        signalCount: number;
+        minSignals: number;
+        baseline: DoshaScores;
+    }
+    | {
+        status: 'assessed';
+        signalCount: number;
+        profile: VikritiProfile;
+    };
+
+/**
+ * Evaluate Vikriti against the user's Prakriti.
+ * Returns no verdict ('insufficient-signals') when there are fewer than
+ * MIN_VIKRITI_SIGNALS personal signals.
+ * @param prakriti The user's Prakriti percentages; 33/33/33 if omitted.
+ */
+export function evaluateVikriti(
+    data: VikritiAssessmentData,
+    prakriti?: DoshaScores
+): VikritiEvaluation {
+    const baseline = normalizeBaseline(prakriti);
+    const { signalCount } = collectVikritiSignals(data);
+
+    if (signalCount < MIN_VIKRITI_SIGNALS) {
+        return {
+            status: 'insufficient-signals',
+            signalCount,
+            minSignals: MIN_VIKRITI_SIGNALS,
+            baseline: roundScores(baseline)
+        };
+    }
+
+    return { status: 'assessed', signalCount, profile: assessVikriti(data, prakriti) };
+}
+
+/**
  * Assess Vikriti (Current Doshic State)
+ * Scores start from the user's Prakriti (or 33/33/33) and signals are added
+ * on top; severity measures how far the result has moved from Prakriti.
+ * Always returns a profile; with too few signals it equals the baseline with
+ * severity 0. Use evaluateVikriti() when "no verdict" must be distinguishable.
  * @param data Current lifestyle, diet, symptoms, environment
+ * @param prakriti The user's Prakriti percentages; 33/33/33 if omitted.
  * @returns Current dosha imbalance profile
  */
-export function assessVikriti(data: VikritiAssessmentData): VikritiProfile {
-    // Calculate dosha scores from current factors
-    const scores = calculateVikritiScores(data);
+export function assessVikriti(data: VikritiAssessmentData, prakriti?: DoshaScores): VikritiProfile {
+    const baseline = normalizeBaseline(prakriti);
+
+    // Calculate dosha scores from current factors, on top of the baseline
+    const exactScores = calculateVikritiScores(data, baseline);
+    const scores = roundScores(exactScores);
 
     // Determine primary and secondary doshas
     const sorted = Object.entries(scores)
@@ -145,8 +206,8 @@ export function assessVikriti(data: VikritiAssessmentData): VikritiProfile {
     const primaryDosha = sorted[0][0];
     const secondaryDosha = sorted[1][1] > 25 ? sorted[1][0] : undefined;
 
-    // Calculate imbalance severity
-    const imbalanceSeverity = calculateImbalanceSeverity(scores);
+    // Calculate imbalance severity (deviation from Prakriti)
+    const imbalanceSeverity = calculateImbalanceSeverity(exactScores, baseline);
 
     // Identify contributing factors
     const factors = identifyContributingFactors(data, primaryDosha);
@@ -166,149 +227,234 @@ export function assessVikriti(data: VikritiAssessmentData): VikritiProfile {
 }
 
 /**
- * Calculate Vikriti dosha scores from current state
+ * Collect raw dosha points from personal signals (lifestyle, diet, symptoms).
+ * signalCount counts each rule that fired; season is not included.
  */
-function calculateVikritiScores(data: VikritiAssessmentData): DoshaScores {
-    const scores: DoshaScores = { vata: 0, pitta: 0, kapha: 0 };
+function collectVikritiSignals(data: VikritiAssessmentData): { points: DoshaScores; signalCount: number } {
+    const points: DoshaScores = { vata: 0, pitta: 0, kapha: 0 };
+    let signalCount = 0;
+    const add = (delta: Partial<DoshaScores>) => {
+        points.vata += delta.vata ?? 0;
+        points.pitta += delta.pitta ?? 0;
+        points.kapha += delta.kapha ?? 0;
+        signalCount++;
+    };
 
     // LIFESTYLE FACTORS
 
     // Sleep quality (irregular/poor = Vata)
-    if (data.lifestyle.sleepQuality === 'poor-irregular') {
-        scores.vata += 15;
-    }
-    if (data.lifestyle.sleepDuration === 'less-than-6hrs') {
-        scores.vata += 10;
-    }
-    if (data.lifestyle.sleepDuration === 'more-than-8hrs') {
-        scores.kapha += 10;
-    }
+    if (data.lifestyle.sleepQuality === 'poor-irregular') add({ vata: 15 });
+    if (data.lifestyle.sleepDuration === 'less-than-6hrs') add({ vata: 10 });
+    if (data.lifestyle.sleepDuration === 'more-than-8hrs') add({ kapha: 10 });
 
     // Exercise (none = Kapha, intense = Vata/Pitta)
-    if (data.lifestyle.exerciseFrequency === 'none') {
-        scores.kapha += 12;
-    }
-    if (data.lifestyle.exerciseFrequency === 'intense-daily') {
-        scores.vata += 8;
-        scores.pitta += 8;
-    }
+    if (data.lifestyle.exerciseFrequency === 'none') add({ kapha: 12 });
+    if (data.lifestyle.exerciseFrequency === 'intense-daily') add({ vata: 8, pitta: 8 });
 
     // Stress (Vata/Pitta)
     if (data.lifestyle.stressLevel === 'high' || data.lifestyle.stressLevel === 'severe') {
-        scores.vata += 15;
-        scores.pitta += 10;
+        add({ vata: 15, pitta: 10 });
     }
 
     // DIET FACTORS
 
     // Meal irregularity (Vata)
-    if (data.diet.mealRegularity === 'irregular-skips-meals') {
-        scores.vata += 12;
-    }
+    if (data.diet.mealRegularity === 'irregular-skips-meals') add({ vata: 12 });
 
-    // Predominant tastes
-    data.diet.predominantTastes.forEach(taste => {
-        switch (taste) {
-            case 'sweet':
-                scores.kapha += 3;
-                break;
-            case 'sour':
-            case 'salty':
-                scores.pitta += 4;
-                break;
-            case 'pungent':
-                scores.pitta += 5;
-                scores.vata += 3;
-                break;
-            case 'bitter':
-            case 'astringent':
-                scores.vata += 4;
-                break;
-        }
-    });
+    // Predominant tastes (counted together as one signal)
+    if (data.diet.predominantTastes.length > 0) {
+        const tastePoints: DoshaScores = { vata: 0, pitta: 0, kapha: 0 };
+        data.diet.predominantTastes.forEach(taste => {
+            switch (taste) {
+                case 'sweet':
+                    tastePoints.kapha += 3;
+                    break;
+                case 'sour':
+                case 'salty':
+                    tastePoints.pitta += 4;
+                    break;
+                case 'pungent':
+                    tastePoints.pitta += 5;
+                    tastePoints.vata += 3;
+                    break;
+                case 'bitter':
+                case 'astringent':
+                    tastePoints.vata += 4;
+                    break;
+            }
+        });
+        add(tastePoints);
+    }
 
     // Food temperature (cold/raw = Vata)
-    if (data.diet.foodTemperature === 'mostly-cold-raw') {
-        scores.vata += 10;
-    }
+    if (data.diet.foodTemperature === 'mostly-cold-raw') add({ vata: 10 });
 
     // Eating speed (fast = Vata/Pitta)
-    if (data.diet.eatingSpeed === 'very-fast') {
-        scores.vata += 8;
-        scores.pitta += 6;
-    }
+    if (data.diet.eatingSpeed === 'very-fast') add({ vata: 8, pitta: 6 });
 
     // Late night eating (Kapha/Pitta)
-    if (data.diet.lateNightEating === 'frequent') {
-        scores.kapha += 10;
-        scores.pitta += 8;
-    }
+    if (data.diet.lateNightEating === 'frequent') add({ kapha: 10, pitta: 8 });
 
     // SYMPTOMS
 
     // Digestive symptoms
-    if (data.symptoms.digestive.includes('constipation') || data.symptoms.digestive.includes('gas')) {
-        scores.vata += 10;
-    }
-    if (data.symptoms.digestive.includes('loose-stools') || data.symptoms.digestive.includes('acidity')) {
-        scores.pitta += 10;
-    }
-    if (data.symptoms.digestive.includes('heaviness') || data.symptoms.digestive.includes('bloating')) {
-        scores.kapha += 8;
-    }
+    const { digestive, physical, mental } = data.symptoms;
+    if (digestive.includes('constipation') || digestive.includes('gas')) add({ vata: 10 });
+    if (digestive.includes('loose-stools') || digestive.includes('acidity')) add({ pitta: 10 });
+    if (digestive.includes('heaviness') || digestive.includes('bloating')) add({ kapha: 8 });
 
     // Physical symptoms
-    if (data.symptoms.physical.includes('restlessness') || data.symptoms.physical.includes('coldness')) {
-        scores.vata += 8;
-    }
-    if (data.symptoms.physical.includes('heat') || data.symptoms.physical.includes('inflammation')) {
-        scores.pitta += 10;
-    }
-    if (data.symptoms.physical.includes('heaviness') || data.symptoms.physical.includes('lethargy')) {
-        scores.kapha += 10;
-    }
+    if (physical.includes('restlessness') || physical.includes('coldness')) add({ vata: 8 });
+    if (physical.includes('heat') || physical.includes('inflammation')) add({ pitta: 10 });
+    if (physical.includes('heaviness') || physical.includes('lethargy')) add({ kapha: 10 });
 
     // Mental symptoms
-    if (data.symptoms.mental.includes('anxiety') || data.symptoms.mental.includes('fear')) {
-        scores.vata += 12;
+    if (mental.includes('anxiety') || mental.includes('fear')) add({ vata: 12 });
+    if (mental.includes('irritability') || mental.includes('anger')) add({ pitta: 12 });
+    if (mental.includes('lethargy') || mental.includes('depression')) add({ kapha: 10 });
+
+    return { points, signalCount };
+}
+
+/**
+ * Calculate Vikriti dosha percentages (unrounded): the Prakriti baseline plus
+ * current signals. With fewer than MIN_VIKRITI_SIGNALS signals the baseline is
+ * returned unchanged, so season alone cannot create an imbalance.
+ */
+function calculateVikritiScores(data: VikritiAssessmentData, baseline: DoshaScores): DoshaScores {
+    const { points, signalCount } = collectVikritiSignals(data);
+    return combineSignalsWithBaseline(points, signalCount, baseline, data.environment.currentSeason);
+}
+
+export type VikritiSeason = VikritiAssessmentData['environment']['currentSeason'];
+
+export type VikritiSignalEvaluation =
+    | {
+        status: 'insufficient-signals';
+        signalCount: number;
+        minSignals: number;
+        baseline: DoshaScores;
     }
-    if (data.symptoms.mental.includes('irritability') || data.symptoms.mental.includes('anger')) {
-        scores.pitta += 12;
-    }
-    if (data.symptoms.mental.includes('lethargy') || data.symptoms.mental.includes('depression')) {
-        scores.kapha += 10;
+    | {
+        status: 'assessed';
+        signalCount: number;
+        /** Rounded percentages (0-100) */
+        scores: DoshaScores;
+        /** 0-100 deviation from Prakriti, same scale as assessVikriti() */
+        imbalanceSeverity: number;
+        primaryDosha: DoshaType;
+    };
+
+/**
+ * Evaluate Vikriti from dosha signal points that were collected elsewhere
+ * (for example the Health Sync check-in). Uses the same baseline, minimum
+ * signal count, seasonal amplification and severity as evaluateVikriti().
+ * @param points Signal points per dosha
+ * @param signalCount How many signals produced those points
+ * @param prakriti The user's Prakriti percentages; 33/33/33 if omitted.
+ * @param season Current season; adds the season's dosha only when assessed.
+ */
+export function evaluateVikritiSignals(
+    points: DoshaScores,
+    signalCount: number,
+    prakriti?: DoshaScores,
+    season?: VikritiSeason
+): VikritiSignalEvaluation {
+    const baseline = normalizeBaseline(prakriti);
+
+    if (signalCount < MIN_VIKRITI_SIGNALS) {
+        return {
+            status: 'insufficient-signals',
+            signalCount,
+            minSignals: MIN_VIKRITI_SIGNALS,
+            baseline: roundScores(baseline)
+        };
     }
 
-    // SEASONAL INFLUENCE
-    const seasonalInfluence = RITUCHARYA[data.environment.currentSeason];
-    if (seasonalInfluence) {
-        // Add weight to the dosha that gets provoked in this season
-        scores[seasonalInfluence.doshaProvocation] += 15;
-    }
+    const exactScores = combineSignalsWithBaseline({ ...points }, signalCount, baseline, season);
+    const scores = roundScores(exactScores);
+    const primaryDosha = (Object.entries(scores) as [DoshaType, number][])
+        .sort(([, a], [, b]) => b - a)[0][0];
 
-    // Normalize to percentage
-    const total = scores.vata + scores.pitta + scores.kapha;
     return {
-        vata: Math.round((scores.vata / total) * 100),
-        pitta: Math.round((scores.pitta / total) * 100),
-        kapha: Math.round((scores.kapha / total) * 100)
+        status: 'assessed',
+        signalCount,
+        scores,
+        imbalanceSeverity: calculateImbalanceSeverity(exactScores, baseline),
+        primaryDosha
     };
 }
 
 /**
- * Calculate imbalance severity (0-100)
+ * Add signal points on top of the Prakriti baseline and convert to
+ * percentages (unrounded). Returns the baseline unchanged when there are
+ * fewer than MIN_VIKRITI_SIGNALS signals.
  */
-function calculateImbalanceSeverity(scores: DoshaScores): number {
-    const sorted = Object.values(scores).sort((a, b) => b - a);
-    const dominance = sorted[0];
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const balance = sorted[2];
+function combineSignalsWithBaseline(
+    points: DoshaScores,
+    signalCount: number,
+    baseline: DoshaScores,
+    season?: VikritiSeason
+): DoshaScores {
+    if (signalCount < MIN_VIKRITI_SIGNALS) {
+        return { ...baseline };
+    }
 
-    // Severity = how far the dominant dosha is from balance (33.33%)
-    const deviation = Math.abs(dominance - 33.33);
+    // SEASONAL INFLUENCE (only amplifies an imbalance that signals already show)
+    const seasonalInfluence = season ? RITUCHARYA[season] : undefined;
+    if (seasonalInfluence) {
+        points[seasonalInfluence.doshaProvocation] += 15;
+    }
 
-    // Scale: 0-20 = balanced, 21-40 = mild, 41-60 = moderate, 61-80 = severe, 81-100 = critical
-    return Math.min(100, deviation * 2);
+    const combined: DoshaScores = {
+        vata: (baseline.vata / 100) * BASELINE_MASS + points.vata,
+        pitta: (baseline.pitta / 100) * BASELINE_MASS + points.pitta,
+        kapha: (baseline.kapha / 100) * BASELINE_MASS + points.kapha
+    };
+    const total = combined.vata + combined.pitta + combined.kapha;
+    return {
+        vata: (combined.vata / total) * 100,
+        pitta: (combined.pitta / total) * 100,
+        kapha: (combined.kapha / total) * 100
+    };
+}
+
+/**
+ * Calculate imbalance severity (0-100) as deviation from Prakriti.
+ * Deviation = share of dosha percentage that has moved away from the
+ * baseline (half the summed absolute differences, 0-100); severity = deviation x 2.
+ * Scale: 0-20 = balanced, 21-40 = mild, 41-60 = moderate, 61-80 = severe, 81-100 = critical
+ */
+function calculateImbalanceSeverity(scores: DoshaScores, baseline: DoshaScores): number {
+    const deviation = (
+        Math.abs(scores.vata - baseline.vata) +
+        Math.abs(scores.pitta - baseline.pitta) +
+        Math.abs(scores.kapha - baseline.kapha)
+    ) / 2;
+    return Math.min(100, Math.round(deviation * 2));
+}
+
+/**
+ * Use the given Prakriti as a percentage baseline, or 33/33/33 when it is
+ * missing or empty.
+ */
+function normalizeBaseline(prakriti?: DoshaScores): DoshaScores {
+    if (!prakriti) return { ...BALANCED_BASELINE };
+    const total = prakriti.vata + prakriti.pitta + prakriti.kapha;
+    if (!(total > 0)) return { ...BALANCED_BASELINE };
+    return {
+        vata: (prakriti.vata / total) * 100,
+        pitta: (prakriti.pitta / total) * 100,
+        kapha: (prakriti.kapha / total) * 100
+    };
+}
+
+function roundScores(scores: DoshaScores): DoshaScores {
+    return {
+        vata: Math.round(scores.vata),
+        pitta: Math.round(scores.pitta),
+        kapha: Math.round(scores.kapha)
+    };
 }
 
 /**

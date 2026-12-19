@@ -1,5 +1,6 @@
 import type { User } from "@supabase/supabase-js";
 import type { WearableDataSummary } from "@/types/healthSync";
+import { parseAyurvedicProfile, type StoredAyurvedicProfile } from "@/lib/ayurveda/prakriti/ayurvedicProfile";
 
 /** Shape of `user_metadata.medical_profile` across onboarding + prakriti flows */
 export type MedicalProfileRecord = {
@@ -32,7 +33,8 @@ export type ResolvedHealthPersona = {
     /** Merged view for header + cards: server metadata, pending fills only missing top-level keys; `medical_profile` resolved below */
     metadata: Record<string, unknown>;
     medical: MedicalProfileRecord;
-    ayurvedic: unknown;
+    /** Stored Prakriti result (`ayurvedic_profile`), or null if missing or in an older format */
+    ayurvedic: StoredAyurvedicProfile | null;
     isPersonaBuilt: boolean;
     age: string | number | undefined;
     gender: string | undefined;
@@ -169,7 +171,7 @@ export function resolveHealthPersona(
     }
 
     const medical = normalizeMedical(metadata.medical_profile);
-    const ayurvedic = metadata.ayurvedic_profile;
+    const ayurvedic = parseAyurvedicProfile(metadata.ayurvedic_profile);
     const wearable = (metadata.wearable_data || medical.wearable_data) as WearableDataSummary | undefined;
 
     return {
