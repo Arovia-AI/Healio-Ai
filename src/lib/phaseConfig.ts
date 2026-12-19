@@ -18,7 +18,7 @@ export const PHASE_CONFIG = {
     showVideos: false,              // Phase 2
 
     // Dashboard Widgets
-    showDoshaWidgets: false,        // Phase 2 — Prakriti/Vikriti/Dosha
+    showDoshaWidgets: true,        // Phase 2 — Prakriti/Vikriti/Dosha
     showDailyTipCard: true,         // Phase 2 — enabled: 32 content cards available
     showPainTrend: false,           // Phase 2
     showAppointments: false,        // Phase 2
@@ -33,7 +33,7 @@ export const PHASE_CONFIG = {
 
     // Onboarding
     showExtendedOnboarding: false,  // Phase 2 — Steps 2-7 (vitals, family, safety, etc.)
-    showPrakritiAssessment: false,  // Phase 2
+    showPrakritiAssessment: true,  // Phase 2
 
     // Doctor Portal
     showDoctorPortal: false,        // Phase 2
